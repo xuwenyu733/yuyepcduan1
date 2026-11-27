@@ -16,6 +16,38 @@ function clampContent(content) {
     .slice(0, 20000)
 }
 
+const CATEGORY_RULES = [
+  { category: '病害防治', re: /烂鳃|鱼病|病害|水霉|肠炎|锚头|用药|防治|发黑|浮头|死鱼/ },
+  { category: '养殖技术', re: /投喂|投饵|密度|换水|增氧|苗种|放苗|巡塘|水色/ },
+  { category: '品种介绍', re: /草鱼|鲤鱼|鲫鱼|鲈鱼|罗非|对虾|品种/ },
+  { category: '市场行情', re: /价格|行情|收购|收购价/ },
+  { category: '政策法规', re: /政策|法规|标准|禁令|许可/ },
+  { category: '现场记录', re: /今日|本池|现场|巡检|记录/ },
+]
+
+/** 从原文启发式建议分类/品种/标签（不编造数值） */
+export function suggestMetaLocal(title, content) {
+  const text = `${title || ''}\n${content || ''}`
+  let category = ''
+  for (const rule of CATEGORY_RULES) {
+    if (rule.re.test(text)) { category = rule.category; break }
+  }
+  if (!category && text.trim()) category = '现场记录'
+  const speciesHit = text.match(/草鱼|鲤鱼|鲫鱼|鲈鱼|加州鲈|罗非鱼|对虾|南美白对虾|鲢鱼|鳙鱼/)
+  const species = speciesHit ? speciesHit[0] : ''
+  const tagParts = []
+  if (/溶氧|缺氧|浮头/.test(text)) tagParts.push('溶氧')
+  if (/投喂|投饵|饲料/.test(text)) tagParts.push('投喂')
+  if (/烂鳃|鳃/.test(text)) tagParts.push('烂鳃')
+  if (/水质|水色|氨氮|亚硝/.test(text)) tagParts.push('水质')
+  if (species) tagParts.push(species)
+  return {
+    category: category || '',
+    species: species || '',
+    tags: [...new Set(tagParts)].join(','),
+  }
+}
+
 /** 无模型时的本地规范：去噪、分段、补基础结构，不编造事实 */
 export function polishEntryLocal(title, content) {
   let t = clampTitle(title)
@@ -68,11 +100,13 @@ export function polishEntryLocal(title, content) {
     }
   }
 
+  const meta = suggestMetaLocal(t, c)
   return {
     title: t,
     content: clampContent(c),
+    ...meta,
     mode: 'local',
-    notice: '已按本地规则整理（未调用大模型）。请核对事实后保存；配置 LLM_API_KEY 后可获得更自然的优化。',
+    notice: '已按本地规则整理（未调用大模型）。请核对事实与建议标签后保存；配置 LLM_API_KEY 后可获得更自然的优化。',
   }
 }
 
@@ -112,7 +146,8 @@ export async function polishEntryWithModel(title, content, cfg, fetcher = fetch)
 2. 标题简洁（不超过 40 字更佳，最长 160 字），含池号/主题更佳。
 3. 正文建议结构（可按原文取舍）：【基本信息】【现场情况】【关键数据】【处理措施】【待办/备注】。
 4. 修正错别字与标点，口语改书面，保留原意。
-5. 只输出 JSON：{"title":"...","content":"..."}，不要其它说明。`
+5. 根据原文推断可选元数据（可空）：category 取 养殖技术/病害防治/品种介绍/政策法规/市场行情/现场记录 之一；species 为品种；tags 为逗号分隔短标签。
+6. 只输出 JSON：{"title":"...","content":"...","category":"...","species":"...","tags":"..."}，不要其它说明。`
 
   const model = await fetcher(`${cfg.baseUrl}/chat/completions`, {
     method: 'POST',
@@ -151,11 +186,15 @@ export async function polishEntryWithModel(title, content, cfg, fetcher = fetch)
   if (!nextTitle && !nextContent) {
     throw new Error('优化结果为空')
   }
+  const fallbackMeta = suggestMetaLocal(nextTitle, nextContent)
   return {
     title: nextTitle,
     content: nextContent,
+    category: String(parsed.category != null ? parsed.category : fallbackMeta.category).slice(0, 64),
+    species: String(parsed.species != null ? parsed.species : fallbackMeta.species).slice(0, 64),
+    tags: String(parsed.tags != null ? parsed.tags : fallbackMeta.tags).slice(0, 255),
     mode: 'model',
-    notice: '已用 AI 规范标题与文字说明。请核对数值与事实后再保存。',
+    notice: '已用 AI 规范标题、文字说明与建议标签。请核对数值与事实后再保存。',
   }
 }
 

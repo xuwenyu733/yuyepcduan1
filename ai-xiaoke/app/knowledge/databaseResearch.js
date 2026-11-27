@@ -1,4 +1,5 @@
 import { webSearch } from './webSearch.js'
+import { fuseLexicalAndSemantic } from './localSemantic.js'
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -72,13 +73,65 @@ export async function handleDatabaseResearch(req, res, cfg, deps = {}) {
       res.statusCode = [401, 403].includes(database.code) ? database.code : 502
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ error: database.msg || '数据库读取失败' })); return
     }
-    const hits = (database.data.hits || []).map((hit, i) => ({ ...hit, citation: `D${i + 1}`, title: String(hit.title || '未命名记录'),
-      content: String(hit.content || '').slice(0, 3000), images: hit.images || [] }))
+    let hits = (database.data.hits || []).map((hit) => ({
+      ...hit,
+      title: String(hit.title || '未命名记录'),
+      content: String(hit.content || '').slice(0, 3000),
+      images: hit.images || [],
+    }))
+    // 三期侧车：用最近录入做语义补召回；失败则保留 Java 词面+语义融合结果
+    try {
+      const listResp = await fetcher(`${target}/admin-api/fish/smart-entry/records?pageNo=1&pageSize=20`, {
+        headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+      })
+      if (listResp.ok) {
+        const listJson = await listResp.json()
+        const corpus = (listJson?.data?.list || []).map((row) => ({
+          id: row.id,
+          title: row.title,
+          content: String(row.content || '').slice(0, 3000),
+          category: row.category,
+          species: row.species,
+          tags: row.tags,
+          source: '智能录入 · zk_smart_entry',
+          kind: 'entry',
+          images: row.images || [],
+          createdAt: row.createdAt,
+        }))
+        const entryFused = fuseLexicalAndSemantic(
+          question,
+          hits.filter((h) => !h.kind || h.kind === 'entry'),
+          corpus,
+          8,
+        )
+        const others = hits.filter((h) => h.kind && h.kind !== 'entry')
+        // P1-6：按 score 统一排序，不再把 knowledge 固定插到录入前面
+        hits = [...others, ...entryFused]
+          .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+          .slice(0, 10)
+      }
+    } catch {
+      /* 降级：只用 Java search 结果 */
+    }
+    hits = hits
+      .slice()
+      .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+      .map((hit, i) => ({ ...hit, citation: `D${i + 1}` }))
     const sections = {
       skill: hits.length ? hits.map((hit, i) => `[D${i + 1}] ${hit.title}\n来源：${hit.source} · 记录 ${hit.id}${hit.createdAt ? ' · ' + hit.createdAt.replace('T', ' ') : ''}\n${hit.content.slice(0, 1400) || '此记录包含图片，请查看原图。'}`).join('\n\n') : (database.data.notice || '数据库中未找到匹配的图文资料或知识记录。可以在「录入数据」中补充后再次查询。'),
       web: '正在联网查询相关资料…', combined: ''
     }
-    const rag = { source: 'database', mode: 'database_then_web', modeLabel: '数据库 → 联网 → 综合总结', localHits: hits, webHits: [], searchedAt: database.data.searchedAt }
+    const rag = {
+      source: 'database',
+      mode: 'database_then_web',
+      modeLabel: '数据库(LIKE+语义RRF) → 联网 → 综合总结',
+      searchMode: database.data.searchMode,
+      terms: database.data.terms,
+      expandedTerms: database.data.expandedTerms,
+      localHits: hits,
+      webHits: [],
+      searchedAt: database.data.searchedAt,
+    }
     res.statusCode = 200
     res.setHeader('Content-Type', 'text/event-stream;charset=utf-8')
     res.setHeader('Cache-Control', 'no-cache, no-store')

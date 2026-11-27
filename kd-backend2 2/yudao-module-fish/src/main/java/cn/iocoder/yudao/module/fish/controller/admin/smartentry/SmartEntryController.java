@@ -22,8 +22,11 @@ public class SmartEntryController {
     @PostMapping(value="/records", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public CommonResult<Map<String, Object>> create(@RequestParam String title,
             @RequestParam(defaultValue="") String content, @RequestParam String requestId,
+            @RequestParam(required=false) String category,
+            @RequestParam(required=false) String species,
+            @RequestParam(required=false) String tags,
             @RequestParam(required=false) List<MultipartFile> images) throws IOException {
-        return success(service.create(title, content, requestId, images));
+        return success(service.create(title, content, requestId, category, species, tags, images));
     }
 
     @GetMapping("/records")

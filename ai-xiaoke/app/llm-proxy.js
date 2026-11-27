@@ -262,264 +262,272 @@ function endSse(res, { sections, combined }) {
   res.end()
 }
 
-export function llmProxyPlugin() {
-  return {
-    name: 'xiaoke-llm-proxy',
-    configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
-        const url = req.url || ''
+/** Connect/Vite 中间件：dev、preview、独立 Node 服务共用，避免只挂 configureServer 导致线上 404。 */
+export function createLlmMiddleware() {
+  return async function llmMiddleware(req, res, next) {
+    const url = (req.url || '').split('?')[0]
 
-        if (url === '/llm/database/chat/stream' && req.method === 'POST') {
-          await handleDatabaseResearch(req, res, getConfig())
-          return
-        }
+    try {
+      if (url === '/llm/database/chat/stream' && req.method === 'POST') {
+        await handleDatabaseResearch(req, res, getConfig())
+        return
+      }
 
-        if (url === '/llm/entry/polish' && req.method === 'POST') {
-          await handleEntryPolish(req, res, getConfig())
-          return
-        }
+      if (url === '/llm/entry/polish' && req.method === 'POST') {
+        await handleEntryPolish(req, res, getConfig())
+        return
+      }
 
-        if ((url === '/llm/status' || url === '/llm/health') && req.method === 'GET') {
-          const cfg = getConfig()
-          const rules = loadRules()
-          res.setHeader('Content-Type', 'application/json;charset=utf-8')
-          res.end(
-            JSON.stringify({
-              ok: true,
-              configured: cfg.configured,
-              chatReady: true,
-              databaseChatReady: true,
-              demoMode: !cfg.configured,
-              model: cfg.model,
-              baseUrl: cfg.baseUrl,
-              smartEntryBackend: (process.env.SMART_ENTRY_BACKEND || 'http://127.0.0.1:48181').replace(/\/$/, ''),
-              providerHint: cfg.configured
-                ? cfg.baseUrl.includes('deepseek')
-                  ? 'DeepSeek'
-                  : cfg.baseUrl.includes('dashscope')
-                    ? '通义千问'
-                    : cfg.baseUrl.includes('openai.com')
-                      ? 'OpenAI'
-                      : 'OpenAI-Compatible'
-                : '本地Skill演示',
-              rag: {
-                localRules: rules.length,
-                webSearchEnabled: cfg.enableWeb,
-                alwaysWebSearch: cfg.enableWeb,
-                answerFormat: 'database_then_web_then_combined',
-                bingConfigured: Boolean((process.env.BING_SEARCH_KEY || '').trim()),
-                localMinScore: cfg.localMinScore,
-              },
-            }),
-          )
-          return
-        }
-
-        if ((url === '/llm/rules' || url === '/llm/skills') && req.method === 'GET') {
-          const rules = listSkillsDetailed()
-          res.setHeader('Content-Type', 'application/json;charset=utf-8')
-          res.end(JSON.stringify({ count: rules.length, rules, skills: rules }))
-          return
-        }
-
-        if (url.startsWith('/llm/skills/detail') && req.method === 'GET') {
-          try {
-            const u = new URL(url, 'http://127.0.0.1')
-            const file = u.searchParams.get('file')
-            const folder = u.searchParams.get('folder') || 'skills'
-            const data = getSkill(file, folder)
-            res.setHeader('Content-Type', 'application/json;charset=utf-8')
-            res.end(JSON.stringify(data))
-          } catch (e) {
-            res.statusCode = 404
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url === '/llm/skills/preview' && req.method === 'POST') {
-          try {
-            const body = await readJson(req)
-            const md = plainTextToMarkdown(body.title || '未命名', body.content || '')
-            res.setHeader('Content-Type', 'application/json;charset=utf-8')
-            res.end(JSON.stringify({ markdown: md }))
-          } catch (e) {
-            res.statusCode = 400
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url === '/llm/skills' && req.method === 'POST') {
-          try {
-            const body = await readJson(req)
-            const saved = saveSkill(body)
-            res.setHeader('Content-Type', 'application/json;charset=utf-8')
-            res.end(JSON.stringify({ ok: true, skill: saved }))
-          } catch (e) {
-            res.statusCode = 400
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url.startsWith('/llm/skills') && req.method === 'DELETE') {
-          try {
-            const u = new URL(url, 'http://127.0.0.1')
-            const file = u.searchParams.get('file')
-            const result = deleteSkill(file)
-            res.setHeader('Content-Type', 'application/json;charset=utf-8')
-            res.end(JSON.stringify(result))
-          } catch (e) {
-            res.statusCode = 400
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url !== '/llm/chat' || req.method !== 'POST') {
-          return next()
-        }
-
+      if ((url === '/llm/status' || url === '/llm/health') && req.method === 'GET') {
         const cfg = getConfig()
+        const rules = loadRules()
+        res.setHeader('Content-Type', 'application/json;charset=utf-8')
+        res.end(
+          JSON.stringify({
+            ok: true,
+            configured: cfg.configured,
+            chatReady: true,
+            databaseChatReady: true,
+            demoMode: !cfg.configured,
+            model: cfg.model,
+            baseUrl: cfg.baseUrl,
+            smartEntryBackend: (process.env.SMART_ENTRY_BACKEND || 'http://127.0.0.1:48181').replace(/\/$/, ''),
+            providerHint: cfg.configured
+              ? cfg.baseUrl.includes('deepseek')
+                ? 'DeepSeek'
+                : cfg.baseUrl.includes('dashscope')
+                  ? '通义千问'
+                  : cfg.baseUrl.includes('openai.com')
+                    ? 'OpenAI'
+                    : 'OpenAI-Compatible'
+              : '本地Skill演示',
+            rag: {
+              localRules: rules.length,
+              webSearchEnabled: cfg.enableWeb,
+              alwaysWebSearch: cfg.enableWeb,
+              answerFormat: 'database_then_web_then_combined',
+              bingConfigured: Boolean((process.env.BING_SEARCH_KEY || '').trim()),
+              localMinScore: cfg.localMinScore,
+            },
+          }),
+        )
+        return
+      }
 
+      if ((url === '/llm/rules' || url === '/llm/skills') && req.method === 'GET') {
+        const rules = listSkillsDetailed()
+        res.setHeader('Content-Type', 'application/json;charset=utf-8')
+        res.end(JSON.stringify({ count: rules.length, rules, skills: rules }))
+        return
+      }
+
+      if (url.startsWith('/llm/skills/detail') && req.method === 'GET') {
+        try {
+          const u = new URL(req.url || url, 'http://127.0.0.1')
+          const file = u.searchParams.get('file')
+          const folder = u.searchParams.get('folder') || 'skills'
+          const data = getSkill(file, folder)
+          res.setHeader('Content-Type', 'application/json;charset=utf-8')
+          res.end(JSON.stringify(data))
+        } catch (e) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ error: e.message }))
+        }
+        return
+      }
+
+      if (url === '/llm/skills/preview' && req.method === 'POST') {
         try {
           const body = await readJson(req)
-          const message = String(body.message || '').trim()
-          const routeHint = body.route_hint || 'query_analysis'
-          if (!message) {
-            res.statusCode = 400
-            res.end(JSON.stringify({ error: 'message 不能为空' }))
-            return
-          }
-
-          const conversationId = body.conversation_id || `local-${Date.now()}`
-          const history = normalizeHistory(body.history)
-          const evidence = await gatherEvidence(message, cfg)
-
-          const rag = {
-            mode: evidence.mode,
-            modeLabel: evidence.modeLabel,
-            localHits: evidence.localHits,
-            webHits: evidence.webHits,
-            webProvider: evidence.webProvider,
-            bestLocalScore: evidence.bestLocalScore,
-            historyTurns: history.length,
-          }
-
-          const sections = {
-            skill: evidence.skillText,
-            web: evidence.webText,
-            combined: '',
-          }
-
-          beginSse(res, {
-            conversationId,
-            rag,
-            sections,
-            progress: `已检索：企业Skill ${evidence.localHits.length} 条｜网络 ${evidence.webHits.length} 条｜历史 ${history.length} 轮，正在生成综合结论…`,
-          })
-
-          // 先把一二两部分推给前端（通过特殊事件）
-          res.write(
-            `data: ${JSON.stringify({
-              type: 'sections',
-              sections: { skill: sections.skill, web: sections.web, combined: '' },
-            })}\n\n`,
-          )
-
-          let combined = ''
-
-          if (!cfg.configured) {
-            const histHint = history.length
-              ? `\n（已记住本会话最近 ${history.length} 轮对话）`
-              : ''
-            combined = `${buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)}${histHint}`
-            streamText(res, combined)
-            endSse(res, { sections, combined })
-            return
-          }
-
-          const userPrompt = [
-            `用户意图：${routeHintLabel(routeHint)}`,
-            `当前用户问题：${message}`,
-            '',
-            '【企业 Skill 依据】',
-            evidence.skillText,
-            '',
-            '【网络检索资料】',
-            evidence.webText,
-            '',
-            '请结合上方资料与对话历史，输出综合结论：',
-          ].join('\n')
-
-          const upstream = await fetch(`${cfg.baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${cfg.apiKey}`,
-              'Content-Type': 'application/json',
-              Accept: 'text/event-stream',
-            },
-            body: JSON.stringify({
-              model: cfg.model,
-              messages: [
-                { role: 'system', content: COMBINE_SYSTEM },
-                ...history,
-                { role: 'user', content: userPrompt },
-              ],
-              stream: true,
-              temperature: 0.4,
-            }),
-          })
-
-          if (!upstream.ok || !upstream.body) {
-            const text = await upstream.text().catch(() => '')
-            combined = `${buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)}\n\n（大模型调用失败：${upstream.status} ${text.slice(0, 200)}）`
-            streamText(res, combined)
-            endSse(res, { sections, combined })
-            return
-          }
-
-          const reader = upstream.body.getReader()
-          const decoder = new TextDecoder('utf-8')
-          let buffer = ''
-
-          while (true) {
-            const { value, done } = await reader.read()
-            if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            const lines = buffer.split(/\r?\n/)
-            buffer = lines.pop() || ''
-            for (const line of lines) {
-              const s = line.trim()
-              if (!s.startsWith('data:')) continue
-              const payload = s.slice(5).trim()
-              if (!payload || payload === '[DONE]') continue
-              try {
-                const json = JSON.parse(payload)
-                const delta = json.choices?.[0]?.delta?.content || ''
-                if (delta) {
-                  combined += delta
-                  res.write(`data: ${JSON.stringify({ type: 'delta', content: delta })}\n\n`)
-                }
-              } catch {
-                /* skip */
-              }
-            }
-          }
-
-          if (!combined.trim()) {
-            combined = buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)
-            streamText(res, combined)
-          }
-
-          endSse(res, { sections, combined })
-        } catch (e) {
-          res.statusCode = 500
+          const md = plainTextToMarkdown(body.title || '未命名', body.content || '')
           res.setHeader('Content-Type', 'application/json;charset=utf-8')
-          res.end(JSON.stringify({ error: e.message || String(e) }))
+          res.end(JSON.stringify({ markdown: md }))
+        } catch (e) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: e.message }))
         }
+        return
+      }
+
+      if (url === '/llm/skills' && req.method === 'POST') {
+        try {
+          const body = await readJson(req)
+          const saved = saveSkill(body)
+          res.setHeader('Content-Type', 'application/json;charset=utf-8')
+          res.end(JSON.stringify({ ok: true, skill: saved }))
+        } catch (e) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: e.message }))
+        }
+        return
+      }
+
+      if (url.startsWith('/llm/skills') && req.method === 'DELETE') {
+        try {
+          const u = new URL(req.url || url, 'http://127.0.0.1')
+          const file = u.searchParams.get('file')
+          const result = deleteSkill(file)
+          res.setHeader('Content-Type', 'application/json;charset=utf-8')
+          res.end(JSON.stringify(result))
+        } catch (e) {
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: e.message }))
+        }
+        return
+      }
+
+      if (url !== '/llm/chat' || req.method !== 'POST') {
+        return next()
+      }
+
+      const cfg = getConfig()
+      const body = await readJson(req)
+      const message = String(body.message || '').trim()
+      const routeHint = body.route_hint || 'query_analysis'
+      if (!message) {
+        res.statusCode = 400
+        res.end(JSON.stringify({ error: 'message 不能为空' }))
+        return
+      }
+
+      const conversationId = body.conversation_id || `local-${Date.now()}`
+      const history = normalizeHistory(body.history)
+      const evidence = await gatherEvidence(message, cfg)
+
+      const rag = {
+        mode: evidence.mode,
+        modeLabel: evidence.modeLabel,
+        localHits: evidence.localHits,
+        webHits: evidence.webHits,
+        webProvider: evidence.webProvider,
+        bestLocalScore: evidence.bestLocalScore,
+        historyTurns: history.length,
+      }
+
+      const sections = {
+        skill: evidence.skillText,
+        web: evidence.webText,
+        combined: '',
+      }
+
+      beginSse(res, {
+        conversationId,
+        rag,
+        sections,
+        progress: `已检索：企业Skill ${evidence.localHits.length} 条｜网络 ${evidence.webHits.length} 条｜历史 ${history.length} 轮，正在生成综合结论…`,
       })
-    },
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'sections',
+          sections: { skill: sections.skill, web: sections.web, combined: '' },
+        })}\n\n`,
+      )
+
+      let combined = ''
+
+      if (!cfg.configured) {
+        const histHint = history.length
+          ? `\n（已记住本会话最近 ${history.length} 轮对话）`
+          : ''
+        combined = `${buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)}${histHint}`
+        streamText(res, combined)
+        endSse(res, { sections, combined })
+        return
+      }
+
+      const userPrompt = [
+        `用户意图：${routeHintLabel(routeHint)}`,
+        `当前用户问题：${message}`,
+        '',
+        '【企业 Skill 依据】',
+        evidence.skillText,
+        '',
+        '【网络检索资料】',
+        evidence.webText,
+        '',
+        '请结合上方资料与对话历史，输出综合结论：',
+      ].join('\n')
+
+      const upstream = await fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          messages: [
+            { role: 'system', content: COMBINE_SYSTEM },
+            ...history,
+            { role: 'user', content: userPrompt },
+          ],
+          stream: true,
+          temperature: 0.4,
+        }),
+      })
+
+      if (!upstream.ok || !upstream.body) {
+        const text = await upstream.text().catch(() => '')
+        combined = `${buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)}\n\n（大模型调用失败：${upstream.status} ${text.slice(0, 200)}）`
+        streamText(res, combined)
+        endSse(res, { sections, combined })
+        return
+      }
+
+      const reader = upstream.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      let buffer = ''
+
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          const s = line.trim()
+          if (!s.startsWith('data:')) continue
+          const payload = s.slice(5).trim()
+          if (!payload || payload === '[DONE]') continue
+          try {
+            const json = JSON.parse(payload)
+            const delta = json.choices?.[0]?.delta?.content || ''
+            if (delta) {
+              combined += delta
+              res.write(`data: ${JSON.stringify({ type: 'delta', content: delta })}\n\n`)
+            }
+          } catch {
+            /* skip */
+          }
+        }
+      }
+
+      if (!combined.trim()) {
+        combined = buildCombinedFallback(message, evidence.rawHits, evidence.rawWeb)
+        streamText(res, combined)
+      }
+
+      endSse(res, { sections, combined })
+    } catch (e) {
+      if (!res.headersSent) {
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'application/json;charset=utf-8')
+        res.end(JSON.stringify({ error: e.message || String(e) }))
+      }
+    }
+  }
+}
+
+export function llmProxyPlugin() {
+  const attach = (server) => {
+    server.middlewares.use(createLlmMiddleware())
+  }
+  return {
+    name: 'xiaoke-llm-proxy',
+    configureServer: attach,
+    // preview 也会挂中间件，避免「页面能开但 /llm 全 404」
+    configurePreviewServer: attach,
   }
 }

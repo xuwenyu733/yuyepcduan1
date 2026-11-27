@@ -15,43 +15,50 @@
           </div>
           <el-input id="smart-entry-title" v-model="title" @input="draftChanged" placeholder="例如：1号池今日水质与投喂记录" :maxlength="160" show-word-limit :disabled="saving || polishing" />
           <div class="entry-columns">
-          <div class="entry-text-column">
-          <div class="field-label-row">
-            <label class="field-label" for="smart-entry-content">文字说明 <span>可与图片一起保存</span></label>
-            <div class="polish-actions">
-              <el-button
-                v-if="polishBackup"
-                type="text"
-                size="mini"
-                :disabled="saving || polishing"
-                @click="undoPolish"
-              >还原原文</el-button>
-              <el-button
-                size="mini"
-                icon="el-icon-magic-stick"
-                :loading="polishing"
-                :disabled="saving || (!title.trim() && !content.trim())"
-                @click="polishEntry"
-              >一键 AI 优化</el-button>
+            <div class="field-label-row entry-col-label">
+              <label class="field-label" for="smart-entry-content">文字说明 <span>可与图片一起保存</span></label>
+              <div class="polish-actions">
+                <el-button
+                  v-if="polishBackup"
+                  type="text"
+                  size="mini"
+                  :disabled="saving || polishing"
+                  @click="undoPolish"
+                >还原原文</el-button>
+                <el-button
+                  size="mini"
+                  icon="el-icon-magic-stick"
+                  :loading="polishing"
+                  :disabled="saving || (!title.trim() && !content.trim())"
+                  @click="polishEntry"
+                >一键 AI 优化</el-button>
+              </div>
             </div>
-          </div>
-          <el-input id="smart-entry-content" v-model="content" @input="draftChanged" type="textarea" :rows="6" :maxlength="20000" show-word-limit
-            placeholder="填写日期、鱼池、现场情况或需要保存的说明。口语也没关系，可点「一键 AI 优化」整理成规范记录。" :disabled="saving || polishing" />
-          <p v-if="polishTip" class="polish-tip" role="status">{{ polishTip }}</p>
-          </div>
-          <div class="entry-image-column">
-          <label class="field-label">现场图片 <span>{{ images.length }} / 6 张</span></label>
-          <label class="image-drop" :class="{ disabled: saving }" @dragover.prevent @drop.prevent="dropImages">
-            <input ref="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple :disabled="saving" @change="chooseImages" aria-label="选择录入图片" />
-            <i class="el-icon-picture-outline" /><strong>点击选择、拖入，或粘贴图片</strong><span>PNG / JPEG / GIF / WebP</span><span>单张 5 MB，合计 20 MB · 保留原图</span>
-          </label>
-          <div v-if="images.length" class="selected-images">
-            <div v-for="(image, index) in images" :key="image.key" class="selected-image">
-              <img :src="image.url" :alt="image.file.name" /><span>{{ image.file.name }}</span>
-              <button type="button" :disabled="saving" @click="removeImage(index)" :aria-label="`移除 ${image.file.name}`">×</button>
+            <div class="field-label-row entry-col-label entry-col-label-right">
+              <label class="field-label">现场图片 <span>{{ images.length }} / 6 张</span></label>
             </div>
-          </div>
-          </div>
+            <div class="entry-text-body">
+              <el-input id="smart-entry-content" v-model="content" @input="draftChanged" type="textarea" :rows="6" :maxlength="20000" show-word-limit
+                placeholder="填写日期、鱼池、现场情况或需要保存的说明。口语也没关系，可点「一键 AI 优化」整理成规范记录。" :disabled="saving || polishing" />
+              <div class="entry-meta-row">
+                <el-input v-model="category" size="mini" clearable placeholder="分类（可选）" maxlength="64" :disabled="saving || polishing" @input="draftChanged" />
+                <el-input v-model="species" size="mini" clearable placeholder="品种（可选）" maxlength="64" :disabled="saving || polishing" @input="draftChanged" />
+                <el-input v-model="tags" size="mini" clearable placeholder="标签，逗号分隔（可选）" maxlength="255" :disabled="saving || polishing" @input="draftChanged" />
+              </div>
+              <p v-if="polishTip" class="polish-tip" role="status">{{ polishTip }}</p>
+            </div>
+            <div class="entry-image-body">
+              <label class="image-drop" :class="{ disabled: saving }" @dragover.prevent @drop.prevent="dropImages">
+                <input ref="files" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple :disabled="saving" @change="chooseImages" aria-label="选择录入图片" />
+                <i class="el-icon-picture-outline" /><strong>点击选择、拖入，或粘贴图片</strong><span>PNG / JPEG / GIF / WebP</span><span>单张 5 MB，合计 20 MB · 保留原图</span>
+              </label>
+              <div v-if="images.length" class="selected-images">
+                <div v-for="(image, index) in images" :key="image.key" class="selected-image">
+                  <img :src="image.url" :alt="image.file.name" /><span>{{ image.file.name }}</span>
+                  <button type="button" :disabled="saving" @click="removeImage(index)" :aria-label="`移除 ${image.file.name}`">×</button>
+                </div>
+              </div>
+            </div>
           </div>
           <p class="entry-help">图片可单独保存。文字可先随便写，再用「一键 AI 优化」规范结构与措辞；优化后请核对数值再保存。</p>
           <p v-if="saveError" class="entry-error" role="alert">{{ saveError }}</p>
@@ -97,7 +104,7 @@ function draftId() {
 }
 export default {
   name: 'SmartEntryPanel', components: { DatabaseImages },
-  data: () => ({ tab: 'entry', title: '', content: '', images: [], requestId: draftId(), saving: false,
+  data: () => ({ tab: 'entry', title: '', content: '', category: '', species: '', tags: '', images: [], requestId: draftId(), saving: false,
     loading: false, records: [], total: 0, pageNo: 1, savedId: null, saveError: '', listError: '', keyword: '',
     polishing: false, polishTip: '', polishBackup: null }),
   computed: {
@@ -144,12 +151,15 @@ export default {
       this.polishing = true
       this.polishTip = ''
       this.saveError = ''
-      const before = { title: this.title, content: this.content }
+      const before = { title: this.title, content: this.content, category: this.category, species: this.species, tags: this.tags }
       try {
         const result = await polishSmartEntry(this.title, this.content, this._polishAbort && this._polishAbort.signal)
         if (!this.polishBackup) this.polishBackup = before
         this.title = String(result.title != null ? result.title : this.title).slice(0, 160)
         this.content = String(result.content != null ? result.content : this.content).slice(0, 20000)
+        if (result.category != null) this.category = String(result.category).slice(0, 64)
+        if (result.species != null) this.species = String(result.species).slice(0, 64)
+        if (result.tags != null) this.tags = String(result.tags).slice(0, 255)
         this.draftChanged()
         this.polishTip = result.notice || '已完成优化，请核对后保存。'
         this.$message.success(result.mode === 'model' ? 'AI 优化完成' : '已整理完成')
@@ -171,6 +181,9 @@ export default {
       if (!this.polishBackup) return
       this.title = this.polishBackup.title
       this.content = this.polishBackup.content
+      this.category = this.polishBackup.category || ''
+      this.species = this.polishBackup.species || ''
+      this.tags = this.polishBackup.tags || ''
       this.polishBackup = null
       this.polishTip = '已还原为优化前的原文。'
       this.draftChanged()
@@ -198,14 +211,21 @@ export default {
       if (this.saving) return
       if (!this.title.trim()) { this.$message.warning('请填写资料标题'); return }
       if (!this.content.trim() && !this.images.length) { this.$message.warning('请填写文字或选择图片'); return }
-      const form = new FormData(); form.append('title', this.title.trim()); form.append('content', this.content.trim()); form.append('requestId', this.requestId)
+      const form = new FormData()
+      form.append('title', this.title.trim())
+      form.append('content', this.content.trim())
+      form.append('requestId', this.requestId)
+      if (this.category.trim()) form.append('category', this.category.trim())
+      if (this.species.trim()) form.append('species', this.species.trim())
+      if (this.tags.trim()) form.append('tags', this.tags.trim())
       this.images.forEach(image => form.append('images', image.file))
       this.saving = true; this.saveError = ''
       try {
         const result = await saveSmartEntry(form)
         if (result.code !== 0 || !result.data || !result.data.id) throw new Error(result.msg || '未收到入库确认，请重试')
         this.savedId = result.data.id; this.$emit('saved', result.data)
-        this.title = ''; this.content = ''; this.clearImages(); this.requestId = draftId()
+        this.title = ''; this.content = ''; this.category = ''; this.species = ''; this.tags = ''
+        this.clearImages(); this.requestId = draftId()
         this.polishBackup = null; this.polishTip = ''
         this.pageNo = 1; this.selectTab('records')
       } catch (e) { this.saveError = e.message || '保存失败，文字和图片仍保留在窗口中，可重试。' }
@@ -241,19 +261,37 @@ export default {
 .smart-entry-panel .entry-intro > i { font-size: 28px; color: #4bcbf1; }
 .smart-entry-panel .entry-intro strong { font-size: 16px; }
 .smart-entry-panel .entry-intro p { margin: 7px 0 0; color: #b8d4f0; line-height: 1.6; }
-.smart-entry-panel .entry-columns { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(260px,1fr); gap: 20px; }
+.smart-entry-panel .entry-columns {
+  display: grid;
+  grid-template-columns: minmax(0,1.25fr) minmax(260px,1fr);
+  grid-template-rows: auto minmax(176px, auto);
+  column-gap: 20px;
+  row-gap: 9px;
+  margin-top: 16px;
+  align-items: stretch;
+}
 .smart-entry-panel .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 9px; flex-wrap: wrap; }
 .smart-entry-panel .entry-form > .field-label-row:first-child { margin-top: 0; }
+.smart-entry-panel .entry-col-label { grid-row: 1; margin: 0; min-height: 32px; align-self: center; }
+.smart-entry-panel .entry-col-label:first-child { grid-column: 1; }
+.smart-entry-panel .entry-col-label-right { grid-column: 2; }
+.smart-entry-panel .entry-text-body { grid-column: 1; grid-row: 2; min-width: 0; display: flex; flex-direction: column; }
+.smart-entry-panel .entry-image-body { grid-column: 2; grid-row: 2; min-width: 0; display: flex; flex-direction: column; }
+.smart-entry-panel .entry-text-body .el-textarea { flex: 1 1 auto; display: flex; flex-direction: column; }
+.smart-entry-panel .entry-text-body .el-textarea__inner { flex: 1 1 auto; min-height: 176px; height: 100% !important; box-sizing: border-box; }
 .smart-entry-panel .field-label { display: block; margin: 0; font-weight: 600; color: #dfecf6; line-height: 1.6; }
 .smart-entry-panel .field-label span { color: #9ec5ef; font-weight: normal; font-size: 12px; margin-left: 8px; }
 .smart-entry-panel .polish-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.smart-entry-panel .entry-meta-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.smart-entry-panel .entry-meta-row .el-input__inner { height: 30px; line-height: 30px; font-size: 12px; }
 .smart-entry-panel .polish-tip { margin: 8px 0 0; color: #87e2c2; font-size: 12px; line-height: 1.6; }
+@media (max-width: 900px) { .smart-entry-panel .entry-meta-row { grid-template-columns: minmax(0, 1fr); } }
 .smart-entry-panel .el-input__inner, .smart-entry-panel .el-textarea__inner { background: rgba(30,70,120,.5) !important; border: 1px solid rgba(64,158,255,.35) !important; border-radius: 9px; color: #e6f1ff !important; font-family: inherit; }
 .smart-entry-panel .el-input__inner:focus, .smart-entry-panel .el-textarea__inner:focus { border-color: #64a8ff !important; box-shadow: 0 0 10px rgba(100,168,255,.2); }
 .smart-entry-panel .el-textarea__inner { line-height: 1.7; padding: 12px 15px 26px; resize: vertical; }
 .smart-entry-panel .el-input__inner::placeholder, .smart-entry-panel .el-textarea__inner::placeholder { color: #91b1d3; }
 .smart-entry-panel .el-input__count, .smart-entry-panel .el-input__count-inner { color: #9ec5ef !important; background: #193d66 !important; }
-.smart-entry-panel .image-drop { display: flex; position: relative; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 7px; min-height: 176px; background: rgba(30,70,120,.25); border: 1px dashed rgba(100,168,255,.65); border-radius: 10px; padding: 16px; cursor: pointer; }
+.smart-entry-panel .image-drop { display: flex; position: relative; flex: 1 1 auto; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 7px; min-height: 176px; background: rgba(30,70,120,.25); border: 1px dashed rgba(100,168,255,.65); border-radius: 10px; padding: 16px; cursor: pointer; box-sizing: border-box; }
 .smart-entry-panel .image-drop:hover { background: rgba(30,70,120,.5); border-color: #64a8ff; }
 .smart-entry-panel .image-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
 .smart-entry-panel .image-drop i { font-size: 30px; color: #64caff; }
@@ -295,6 +333,17 @@ export default {
 .smart-entry-panel .el-pagination { margin-top: 18px; }
 .smart-entry-panel .el-pagination button, .smart-entry-panel .el-pager li { background: transparent !important; color: #b8d4f0 !important; }
 .smart-entry-panel .el-pager li.active { color: #64caff !important; }
-@media (max-width: 1280px) { .smart-entry-panel .entry-columns { grid-template-columns: minmax(0,1fr); gap: 0; } }
+@media (max-width: 1280px) {
+  .smart-entry-panel .entry-columns {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: auto auto auto auto;
+    column-gap: 0;
+    row-gap: 9px;
+  }
+  .smart-entry-panel .entry-col-label:first-child { grid-column: 1; grid-row: 1; }
+  .smart-entry-panel .entry-text-body { grid-column: 1; grid-row: 2; }
+  .smart-entry-panel .entry-col-label-right { grid-column: 1; grid-row: 3; }
+  .smart-entry-panel .entry-image-body { grid-column: 1; grid-row: 4; }
+}
 @media (max-width: 760px) { .smart-entry-panel .entry-tabs { padding: 12px 12px 0; } .smart-entry-panel .entry-scroll { padding: 12px; } .smart-entry-panel .entry-actions { padding: 12px; flex-wrap: wrap; } .smart-entry-panel .entry-intro { padding: 12px; } .smart-entry-panel .record-heading { align-items: flex-start; flex-wrap: wrap; } }
 </style>

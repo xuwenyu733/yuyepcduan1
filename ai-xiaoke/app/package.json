@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5190 --host 127.0.0.1",
+    "start": "node server.mjs",
+    "serve": "node server.mjs",
+    "start:vite": "vite --port 5190 --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview --port 5190"
+    "preview": "vite preview --port 5190 --host 0.0.0.0"
   },
   "dependencies": {
     "vue": "^3.5.13"

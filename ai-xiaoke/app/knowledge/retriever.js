@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { expandQueryText, expandTerms } from './fisherySynonyms.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const RULES_DIR = path.join(__dirname, 'rules')
@@ -59,11 +60,18 @@ function tokenize(text) {
   return [...new Set([...cn, ...en, ...extras])]
 }
 
-/** 用户问题文本是否包含某个关键词 */
+/** 用户问题文本是否包含某个关键词（含渔业同义词互通） */
 function queryHasKeyword(queryLower, keyword) {
   const k = String(keyword || '').trim().toLowerCase()
   if (!k) return false
-  return queryLower.includes(k)
+  if (queryLower.includes(k)) return true
+  const qExpanded = new Set(expandQueryText(queryLower, 40).map((s) => s.toLowerCase()))
+  if (qExpanded.has(k)) return true
+  for (const syn of expandTerms([k], 16)) {
+    const s = String(syn).toLowerCase()
+    if (queryLower.includes(s) || qExpanded.has(s)) return true
+  }
+  return false
 }
 
 /**

@@ -43,6 +43,45 @@
 
 前端必须把 `/llm` 转发到运行 `llmProxyPlugin` 的小科服务，把 `/proxy-api` 转发到 Java 并移除该前缀。仅托管小科的静态构建文件不会启动其服务端中间件。
 
+### 开发服务器（如 `dev.kdaqua.cn`）必做
+
+浏览器会请求同源 `https://域名/llm/database/chat/stream`。本地靠 `vue.config.js` 代理到 `:5190`；**打包部署后必须在 nginx 增加 `/llm/` 反代**，否则会直接 404。
+
+**重要：** `/llm` 中间件挂在 Node 服务上（`npm run start` → `server.mjs`，或 `vite`/`vite preview` 已挂 `configureServer`/`configurePreviewServer`）。**不要**只 `vite build` 后当静态站，否则页面能开但 `/llm/*` 全 404。
+
+#### Docker Compose（推荐）
+
+仓库 `kede_front_0816_副本/docker-compose.modules.yml` 已含 `ai-xiaoke` 服务；`nginx.conf` 的 `/llm/` 指向 `http://ai-xiaoke:5190`（**不要**在 web 容器里写 `127.0.0.1:5190`）。
+
+```bash
+cd kede_front_0816_副本
+# 改过 nginx.conf 必须 --build，仅 restart 用不了镜像内旧 conf
+export SMART_ENTRY_BACKEND=http://host.docker.internal:48181   # 宿主机 Java
+export LLM_API_KEY=sk-xxx                                      # 可选，不配则 demo
+docker compose -f docker-compose.modules.yml up -d --build
+curl -i http://localhost/llm/health | head -12
+```
+
+若线上是**宝塔/1Panel 另管的 nginx**，仓库里的 `nginx.conf` 不会自动生效，需把 `/llm/` 段贴进那份配置，并 `proxy_pass` 到实际小科地址。
+
+#### 裸机
+
+```bash
+cd ai-xiaoke/app
+SMART_ENTRY_BACKEND=http://127.0.0.1:48181 npm run start   # node server.mjs，监听 0.0.0.0:5190
+```
+
+nginx：`proxy_pass http://127.0.0.1:5190;`，并加 `proxy_buffering off;`、`proxy_set_header Connection "";`。
+
+#### 自检
+
+```bash
+curl -i https://dev.kdaqua.cn/llm/health -H 'tenant-id: 1' | head -12
+# nginx+404 → location 未生效或镜像未重建
+# nginx+502 → 已转发但连不上小科（容器网/未启动）
+# 200 + JSON ok → 链路通
+```
+
 本地私有配置放入各应用的 `.env.local` 或外置后端配置，保持这些文件不入 Git。前端需要正常的组织与登录配置；数据库账号、密码、模型密钥由部署环境提供。
 
 Java 的 multipart 限制需要允许本功能的上传上限，例如：

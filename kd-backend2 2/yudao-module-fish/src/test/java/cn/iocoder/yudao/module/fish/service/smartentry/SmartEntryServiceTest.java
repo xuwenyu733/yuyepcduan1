@@ -38,6 +38,27 @@ class SmartEntryServiceTest {
         assertEquals(List.of("鱼"), SmartEntryService.searchTerms("查询鱼"));
         assertTrue(SmartEntryService.searchTerms("%%%!!!").isEmpty());
     }
+    @Test void synonymExpansionCoversGillDiseaseParaphrase() {
+        var expanded = FisherySynonyms.expandFromText("草鱼鳃部发黑怎么治", 20);
+        assertTrue(expanded.contains("烂鳃") || expanded.contains("细菌性烂鳃"));
+        var fromTerms = FisherySynonyms.expand(List.of("鳃部发黑"), 20);
+        assertTrue(fromTerms.stream().anyMatch(t -> t.contains("烂鳃") || t.equals("鳃部发黑")));
+    }
+    @Test void rankerPrefersTitleHitAndRrfMergesLanes() {
+        double titleHit = SmartEntryRanker.lexicalScore("草鱼细菌性烂鳃病防治技术", "常规说明", "", List.of("烂鳃"), List.of("烂鳃", "鳃部发黑"));
+        double bodyOnly = SmartEntryRanker.lexicalScore("日常巡塘", "提到烂鳃一次", "", List.of("烂鳃"), List.of("烂鳃"));
+        assertTrue(titleHit > bodyOnly);
+        Map<String, Object> a = new LinkedHashMap<>(); a.put("id", "1"); a.put("title", "A");
+        Map<String, Object> b = new LinkedHashMap<>(); b.put("id", "2"); b.put("title", "B");
+        var fused = SmartEntryRanker.rrfFuse(List.of(List.of(a, b), List.of(b)), 5);
+        assertEquals("2", String.valueOf(fused.get(0).get("id")));
+        var dup = SmartEntryRanker.mergeByTitle(List.of(
+                Map.of("id", "k1", "title", "错误操作设备", "content", "短", "score", 0.1, "kind", "knowledge", "source", "a"),
+                Map.of("id", "k2", "title", "错误操作设备", "content", "更长的正文", "score", 0.2, "kind", "knowledge", "source", "b")
+        ));
+        assertEquals(1, dup.size());
+        assertEquals(2, ((List<?>) dup.get(0).get("ids")).size());
+    }
     @Test void meaninglessQueryDoesNotReturnRecentUnrelatedRows() {
         assertEquals(List.of(), service.search("%%%!!!").get("hits"));
         verifyNoInteractions(jdbc, ponds);
