@@ -69,7 +69,7 @@ public class DaPingController {
     private static final String WATER_QUALITY_LIVE_KEY = "daping:water:quality:live:v2";
     /** 水质轻量接口 Redis 缓存；适当加长以减轻重复进页的 SQL 压力 */
     private static final long WATER_QUALITY_LIVE_CACHE_SEC = 45L;
-    private static final String OVERVIEW_MONITOR_CACHE_PREFIX = "daping:overview:monitor:v2:";
+    private static final String OVERVIEW_MONITOR_CACHE_PREFIX = "daping:overview:monitor:v3:";
     private static final long OVERVIEW_MONITOR_CACHE_SEC = 20L;
     public static String FISH_SHOW_TREE_KEY = "history:FISH_SHOW_TREE_KEY:"; // 后续 这里可以添加一个 区分不同基地(tenantId or deptId)
     @Resource
@@ -221,32 +221,26 @@ public class DaPingController {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getOverviewMonitor] fault {}", ex.getMessage());
         }
         try {
-            if (concreteDept) {
-                // 电度/成本表无可靠部门字段：有部门用户不返回全站能耗，避免串部门
-                resp.setEnergy(Collections.emptyList());
-                resp.setEnergyNote("本部门暂无分部门能耗数据");
-                resp.setEnergyTrend(Collections.emptyList());
-            } else {
-                List<DaPingMonitorRowVO.EnergyRow> energyRows = daPingMapper.selectEnergyFromMeterReading();
-                String note;
-                if (energyRows != null && !energyRows.isEmpty()) {
-                    note = "来自电度表 zk_energy_meter_reading（与设备页同口径展示）";
-                } else if (!deviceScene) {
-                    energyRows = daPingMapper.selectEnergyFromOperatingCost();
-                    note = "来自经营成本（元）；电度表暂无数据";
-                    if (energyRows == null || energyRows.isEmpty()) {
-                        energyRows = daPingMapper.selectEnergyFromPurifyCost();
-                        note = "来自净化成本明细（元）；电度表暂无数据";
-                    }
-                } else {
-                    note = "电度表暂无数据";
+            // 电度表暂无可靠 dept 字段：有部门用户也返回站级电度（有真实读数优先于空白）
+            List<DaPingMonitorRowVO.EnergyRow> energyRows = daPingMapper.selectEnergyFromMeterReading();
+            String note;
+            if (energyRows != null && !energyRows.isEmpty()) {
+                note = "来自电度表 zk_energy_meter_reading（与设备页同口径展示）";
+            } else if (!deviceScene) {
+                energyRows = daPingMapper.selectEnergyFromOperatingCost();
+                note = "来自经营成本（元）；电度表暂无数据";
+                if (energyRows == null || energyRows.isEmpty()) {
+                    energyRows = daPingMapper.selectEnergyFromPurifyCost();
+                    note = "来自净化成本明细（元）；电度表暂无数据";
                 }
-                resp.setEnergy(buildEnergy(energyRows == null ? Collections.emptyList() : energyRows));
-                resp.setEnergyNote(resp.getEnergy().isEmpty()
-                        ? "暂无能耗数据（电度表/经营成本/净化成本均为空）"
-                        : note);
-                resp.setEnergyTrend(buildEnergyTrend(daPingMapper.selectEnergyTrendFromMeter()));
+            } else {
+                note = "电度表暂无数据";
             }
+            resp.setEnergy(buildEnergy(energyRows == null ? Collections.emptyList() : energyRows));
+            resp.setEnergyNote(resp.getEnergy().isEmpty()
+                    ? "暂无能耗数据（电度表/经营成本/净化成本均为空）"
+                    : note);
+            resp.setEnergyTrend(buildEnergyTrend(daPingMapper.selectEnergyTrendFromMeter()));
         } catch (Exception ex) {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getOverviewMonitor] energy {}", ex.getMessage());
             resp.setEnergy(Collections.emptyList());
@@ -430,7 +424,8 @@ public class DaPingController {
             item.setUnit(row.getUnit() == null ? "" : row.getUnit());
             item.setPondDetailNum(row.getPondDetailNum() == null ? "" : row.getPondDetailNum());
             item.setVoltage(null);
-            item.setCurrent(item.getCurrValue());
+            // currValue 是监测值（氨氮/信号等），不是电气电流；不得冒充 current
+            item.setCurrent(null);
             item.setFrequency(null);
             list.add(item);
         }

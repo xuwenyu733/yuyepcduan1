@@ -60,6 +60,12 @@ const PERIOD_MAP = { day: '日计划', week: '周计划', month: '月计划', ye
 
 /** 去重窗口：同池同标题 30 分钟内不重复推送 */
 const DEDUP_MS = 30 * 60 * 1000
+/** 总览/监控自动同步任务的最小间隔，避免轮询把 PMIS 打爆 */
+const SYNC_COOLDOWN_MS = 10 * 60 * 1000
+let _lastOpenAlarmSyncAt = 0
+let _lastModuleAlarmSyncAt = 0
+let _openAlarmSyncInflight = null
+let _moduleAlarmSyncInflight = null
 
 function readDedupMap() {
   try {
@@ -453,7 +459,16 @@ export async function pushToMissionPlanning(payload = {}) {
       }
     }
   } catch (e) {
-    console.warn('pushToMissionPlanning dedupe query', e)
+    // 去重查询失败时禁止继续 INSERT，否则会把同一条报警/任务刷成上万行
+    console.warn('pushToMissionPlanning dedupe query failed, skip insert', e)
+    return {
+      ok: false,
+      skipped: true,
+      error: (e && e.message) || '去重查询失败，已跳过写入',
+      alarmCode,
+      taskCode,
+      path: `${ROUTES.TASK}?focus=${encodeURIComponent(taskCode)}`
+    }
   }
   }
 
@@ -582,7 +597,15 @@ function buildStableAlarmCode(payload = {}) {
 /**
  * 将未处理的 zk_device_alarm 同步进任务与计划（页面打开/刷新时补链）
  */
-export async function syncOpenSystemAlarmsToMission() {
+export async function syncOpenSystemAlarmsToMission(options = {}) {
+  const force = !!(options && options.force)
+  const now = Date.now()
+  if (!force && now - _lastOpenAlarmSyncAt < SYNC_COOLDOWN_MS) {
+    return 0
+  }
+  if (_openAlarmSyncInflight) return _openAlarmSyncInflight
+  _lastOpenAlarmSyncAt = now
+  _openAlarmSyncInflight = (async () => {
   // 控制批量，避免打开任务页时串行写库超过前端超时
   const list = await fetchSystemAlarms({ pageSize: 25, status: 0 })
   let created = 0
@@ -624,6 +647,8 @@ export async function syncOpenSystemAlarmsToMission() {
     }
   }
   return created
+  })().finally(() => { _openAlarmSyncInflight = null })
+  return _openAlarmSyncInflight
 }
 
 /**
@@ -865,8 +890,16 @@ export function buildDashboardTaskBoard(taskRows) {
  * 兼容：鱼病/阈值 mock、设备监控 DEMO、大屏 dashboard 列表
  */
 export async function syncModuleAiAlarmsToMission(alarms, options = {}) {
+  const force = !!(options && options.force)
+  const now = Date.now()
+  if (!force && now - _lastModuleAlarmSyncAt < SYNC_COOLDOWN_MS) {
+    return 0
+  }
+  if (_moduleAlarmSyncInflight) return _moduleAlarmSyncInflight
+  _lastModuleAlarmSyncAt = now
   const prefix = options.prefix || 'MOD-AI-'
   const source = options.source || 'module_ai'
+  _moduleAlarmSyncInflight = (async () => {
   let created = 0
   for (const item of alarms || []) {
     const tone = String(item.tone || '').toLowerCase()
@@ -933,6 +966,8 @@ export async function syncModuleAiAlarmsToMission(alarms, options = {}) {
     if (res.ok && !res.skipped) created += 1
   }
   return created
+  })().finally(() => { _moduleAlarmSyncInflight = null })
+  return _moduleAlarmSyncInflight
 }
 
 /** 拉取系统业务报警列表（供报警页展示） */

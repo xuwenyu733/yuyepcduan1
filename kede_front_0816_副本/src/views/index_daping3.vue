@@ -400,17 +400,17 @@
                         <div class="param"><svg class="icon text-yellow" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                          </svg><span>{{ item.voltage }}V</span></div>
+                          </svg><span>{{ formatElectrical(item.voltage, 'V') }}</span></div>
                         <div class="param"><svg class="icon text-blue" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M18 20V10" />
                             <path d="M12 20V4" />
                             <path d="M6 20v-6" />
-                          </svg><span>{{ item.current }}A</span></div>
+                          </svg><span>{{ formatElectrical(item.current, 'A') }}</span></div>
                         <div class="param"><svg class="icon text-cyan" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                          </svg><span>{{ item.frequency }}Hz</span></div>
+                          </svg><span>{{ formatElectrical(item.frequency, 'Hz') }}</span></div>
                       </div>
                     </div>
                   </div>
@@ -669,7 +669,7 @@ import { fetchMissionPlanOpenTasks, fetchMissionPlanTodayTimelineEvents, buildDa
 import { readDashboardSnapshot, writeDashboardSnapshot } from '@/utils/dashboardCache';
 import { fetchOverviewMonitor } from '@/utils/dashboardLiveBridge';
 import { loadOverviewAlerts, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared';
-import { deviceStatusLabel, TYPE_LEGEND, DEFAULT_ENERGY_BY_TYPE } from '@/utils/deviceDemoData';
+import { deviceStatusLabel } from '@/utils/deviceDemoData';
 import { getThresholdModule, resolveDeviceMetrics } from '@/utils/thresholdConfig';
 import { loadSharedSiteOptions, peekSharedSiteOptions, pickWorkshopOptionItems, pickSystemOptionItems, isAlarmInUserSiteScope, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope';
@@ -720,6 +720,7 @@ export default {
       alertFilter: 'all',
       waterQualityTimeRange: '24h',
       waterQualityPoolName: '全厂',
+      waterSource: '',
       waterDemoHistory: [],
       searchWorkshop: '',
       searchSystem: '',
@@ -851,7 +852,11 @@ export default {
       );
     },
     waterQualityPoolDisplay() {
-      if (!this.waterQualityPoolName || this.waterQualityPoolName === '全厂') return '全厂';
+      if (!this.waterQualityPoolName || this.waterQualityPoolName === '全厂') {
+        return this.waterSource === 'mentougou-hflrwl' || this.waterSource === 'mentougou-db'
+          ? '全厂（门头沟实时）'
+          : '全厂';
+      }
       return normalizeLakeName(this.waterQualityPoolName) || this.waterQualityPoolName;
     },
     /** 事件轴：默认 6–21；存在更早/更晚节点时两端扩展 */
@@ -1250,7 +1255,9 @@ export default {
         const { alerts } = await loadOverviewAlerts();
         this.abnormalAlerts = alerts || [];
         this.dataLoaded.alerts = true;
-        if (this.abnormalAlerts.length) {
+        // 仅首屏补链一次（桥内还有 10 分钟冷却）；禁止每次轮询刷写 PMIS
+        if (this.abnormalAlerts.length && !this._alarmSyncedOnce) {
+          this._alarmSyncedOnce = true;
           syncModuleAiAlarmsToMission(this.abnormalAlerts, {
             prefix: 'DP3-AI-',
             source: 'daping3',
@@ -1275,20 +1282,23 @@ export default {
         const metrics = deviceMod ? resolveDeviceMetrics(deviceMod) : [];
         const voltageRule = metrics.find(m => m.id === 'voltage');
         const currentRule = metrics.find(m => m.id === 'current');
-        const hasTelemetry = (v) => {
+        // 仅真实电参（voltage/current 字段）才套电气阈值；禁止把业务 currValue（氨氮/信号等）当电流
+        const hasElectrical = (v) => {
           if (v == null || v === '') return false;
           const n = Number(v);
-          return Number.isFinite(n) && n !== 0;
+          return Number.isFinite(n);
         };
         this.allEquipmentStatus = devices.map((d) => {
           let status = d.status || 'stopped';
-          if (voltageRule && hasTelemetry(d.voltage)) {
-            const v = Number(d.voltage);
+          const voltage = d.voltage;
+          const current = d.current;
+          if (voltageRule && hasElectrical(voltage)) {
+            const v = Number(voltage);
             if (v < voltageRule.criticalLow || v > voltageRule.criticalHigh) status = 'fault';
             else if (status === 'running' && (v < voltageRule.warnLow || v > voltageRule.warnHigh)) status = 'warn';
           }
-          if (currentRule && hasTelemetry(d.current)) {
-            const c = Number(d.current);
+          if (currentRule && hasElectrical(current)) {
+            const c = Number(current);
             if (c < currentRule.criticalLow || c > currentRule.criticalHigh) status = 'fault';
             else if (status === 'running' && (c < currentRule.warnLow || c > currentRule.warnHigh)) status = 'warn';
           }
@@ -1299,8 +1309,8 @@ export default {
             system: d.system || d.pondSystemName || '',
             pondName: d.pondName || '',
             pondDetailNum: d.pondDetailNum || '',
-            voltage: d.voltage,
-            current: d.current,
+            voltage,
+            current,
             frequency: d.frequency,
             currValue: d.currValue,
             unit: d.unit
@@ -1442,6 +1452,7 @@ export default {
         if (hasValue) {
           this.waterQualityRealtime = rows;
           this.waterQualityPoolName = '全厂';
+          this.waterSource = (mon && mon.waterSource) || '';
           this.waterQuality24h = (mon.waterTrend && mon.waterTrend.length)
             ? mon.waterTrend
             : this.buildSyntheticWaterTrend(rows, 24);
@@ -1461,7 +1472,11 @@ export default {
                 ? this.waterQuality24h
                 : this.buildSyntheticWaterTrend(rows, 30)));
           this.dataLoaded.waterInfo = true;
-          this.syncAbnormalWaterToMission();
+          // 水质异常同步同样受桥内冷却约束，避免轮询刷写
+          if (!this._waterAlarmSyncedOnce) {
+            this._waterAlarmSyncedOnce = true;
+            this.syncAbnormalWaterToMission();
+          }
           this.switchWaterTrend(this.waterQualityTimeRange);
           return;
         }
@@ -1543,21 +1558,27 @@ export default {
       }).catch(e => console.warn('[总览] 水质同步任务', e));
     },
     /* ===== 8. 能耗/费用统计（经营成本或净化成本明细） ===== */
+    formatElectrical(val, unit) {
+      if (val == null || val === '') return '--';
+      const n = Number(val);
+      if (!Number.isFinite(n)) return '--';
+      return n + unit;
+    },
     async loadEnergyCost(force = false) {
       try {
         const mon = await fetchOverviewMonitor(!!force);
         this.energyNote = (mon && mon.energyNote) || '';
         let list = (mon && mon.energy && mon.energy.length) ? mon.energy.slice() : [];
-        // 接口超时/查询失败时用与设备监控页一致的兜底，避免「- MWh」空白
+        // 接口无真实分部门能耗时保持空态，禁止用 DEMO 总和冒充「已对齐」
         if (!list.length) {
-          list = TYPE_LEGEND.map(t => ({
-            name: t.name,
-            value: Number(DEFAULT_ENERGY_BY_TYPE[t.name]) || 0,
-            color: t.color
-          })).filter(d => d.value > 0);
-          this.energyNote = this.energyNote || '展示最新电度汇总';
+          this.energyData = [];
+          this.totalEnergyCost = '-';
+          this.energyNote = this.energyNote || '本部门暂无分部门能耗数据';
+          this.energyMoM = '环比 -';
+          this.dataLoaded.cost = true;
+          this.$nextTick(() => this.initEnergyChart && this.initEnergyChart());
+          return;
         }
-        // 与设备监控页同口径，不做二次单位换算，避免数值观感突变
         this.energyData = list;
         const sum = list.reduce((s, d) => s + (Number(d.value) || 0), 0);
         this.totalEnergyCost = sum > 0 ? sum.toFixed(1) : '-';
@@ -1566,13 +1587,9 @@ export default {
         this.$nextTick(() => this.initEnergyChart && this.initEnergyChart());
       } catch (e) {
         console.warn('[总览] 能耗数据加载失败', e.message || e);
-        this.energyData = TYPE_LEGEND.map(t => ({
-          name: t.name,
-          value: Number(DEFAULT_ENERGY_BY_TYPE[t.name]) || 0,
-          color: t.color
-        })).filter(d => d.value > 0);
-        const sum = this.energyData.reduce((s, d) => s + (Number(d.value) || 0), 0);
-        this.totalEnergyCost = sum.toFixed(1);
+        this.energyData = [];
+        this.totalEnergyCost = '-';
+        this.energyNote = '能耗数据暂不可用';
         this.energyMoM = '环比 -';
         this.dataLoaded.cost = true;
         this.$nextTick(() => this.initEnergyChart && this.initEnergyChart());

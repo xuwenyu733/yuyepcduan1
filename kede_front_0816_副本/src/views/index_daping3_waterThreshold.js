@@ -46,6 +46,15 @@ let _waterConfig = null
 let _loading = false
 let _loadPromise = null
 
+/** BFF 水质配置最小结构校验（此前未定义导致永远走内置默认） */
+function isValidWaterConfig(water) {
+  if (!water || typeof water !== 'object') return false
+  const hasSpecies = Array.isArray(water.speciesTemps) && water.speciesTemps.length > 0
+  const hasMetrics = Array.isArray(water.metrics) && water.metrics.length > 0
+  const hasDo = !!(water.doLevels && typeof water.doLevels === 'object')
+  return hasSpecies || hasMetrics || hasDo
+}
+
 /**
  * 获取水质阈值配置（优先 BFF，失败兜底默认值）
  */
@@ -59,6 +68,9 @@ export async function getWaterThresholdConfig() {
       const data = (res && res.data) || res || {}
       if (data && data.water && isValidWaterConfig(data.water)) {
         _waterConfig = data.water
+      } else if (data && isValidWaterConfig(data)) {
+        // 兼容 fetchAll 直接返回 water 模块本体
+        _waterConfig = data
       }
     } catch (e) {
       console.warn('[水阈值] BFF 不可用，使用内置默认阈值', e.message || e)

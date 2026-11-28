@@ -75,87 +75,19 @@
         </template>
       </el-table-column>
       <!-- <el-table-column label="检测类型" align="center" prop="checkType" /> -->
-      <el-table-column label="检测内容" align="center" min-width="500">
+      <el-table-column label="检测内容" align="left" min-width="280">
         <template v-slot="scope">
-          <div v-if="isJson(scope.row.checkContent)">
-            <el-table :data="filterJson(scope.row.checkContent)" size="small" :show-header="false" class="inner-table">
-              <el-table-column prop="key" label="键" width="150" align="right" header-align="right">
-                <template v-slot="{ row }">
-                  <span class="json-key">{{ row.value.typeName }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column prop="value" label="值" align="left" header-align="left">
-                <template v-slot="{ row }">
-                  <div>
-                    <el-table :data="filterDetailList(row.value.detailList)" size="mini" :show-header="false" class="inner-table">
-                      <el-table-column prop="key" label="键" width="120" align="right" header-align="right">
-                        <template v-slot="{ row: detailRow }">
-                          <span class="json-key">{{ detailRow.value.detailTypeName }}</span>
-                        </template>
-                      </el-table-column>
-                      <el-table-column prop="value" label="值" align="left" header-align="left">
-                        <template v-slot="{ row: detailRow }">
-                          <div v-if="detailRow.value.detailTypeName == '打样'">
-                            <el-table :data="threeLevel2List(detailRow.value)" size="mini" :show-header="false" class="inner-table">
-                              <el-table-column prop="tableIndex" label="键" width="120" align="right" header-align="right">
-                                <template v-slot="{ row: threeRow }">
-                                  <span class="json-key">{{ threeRow.tableIndex }}</span>
-                                </template>
-                              </el-table-column>
-                              <el-table-column prop="tableBodyLength" label="键" align="right" header-align="right">
-                                <template v-slot="{ row: threeRow }">
-                                  <span class="json-key">{{ threeRow.tableBodyLength }}</span>
-                                </template>
-                              </el-table-column>
-                              <el-table-column prop="tableBodyWeight" label="键" align="right" header-align="right">
-                                <template v-slot="{ row: threeRow }">
-                                  <span class="json-key">{{ threeRow.tableBodyWeight }}</span>
-                                </template>
-                              </el-table-column>
-                            </el-table>
-                          </div>
-                          <div v-if="detailRow.value.detailTypeName != '打样'">
-                            <el-table :data="threeLevel2List(detailRow.value)" size="mini" :show-header="false" class="inner-table">
-                              <el-table-column prop="key_ch" label="键" width="120" align="right" header-align="right">
-                                <template v-slot="{ row: threeRow }">
-                                  <span class="json-key">{{ threeRow.key_ch }}</span>
-                                </template>
-                              </el-table-column>
-                              <el-table-column prop="key_value" label="键" align="right" header-align="right">
-                                <template v-slot="{ row: threeRow }">
-                                  <div>
-                                    <el-table :data="threeRow.key_value" size="mini" :show-header="false" class="inner-table">
-                                      <el-table-column prop="key" label="键" width="200" align="right" header-align="right">
-                                        <template v-slot="{ row: propertyRow }">
-                                          <span class="json-key">{{ propertyRow.key_ch }}:</span>
-                                        </template>
-                                      </el-table-column>
-                                      <el-table-column prop="key" label="键" align="right" header-align="right">
-                                        <template v-slot="{ row: propertyRow }">
-                                          <div class="key_value_is_video" v-if="propertyRow.key_en.indexOf('_fileUrl')!=-1">
-                                            <video 
-                                              style="width: 50px;height: 50px;"
-                                              :src="propertyRow.key_value" type="video/mp4" controls muted autoplay loop>
-                                            </video>
-                                          </div>
-                                          <span class="json-key" v-else>{{ propertyRow.key_value }}</span>
-                                        </template>
-                                      </el-table-column>
-                                    </el-table>
-                                  </div>
-                                </template>
-                              </el-table-column>
-                            </el-table>
-                          </div>
-                        </template>
-                      </el-table-column>
-                    </el-table>
-                  </div>
-                </template>
-              </el-table-column>
-            </el-table>
+          <div class="check-content-summary">
+            <span class="check-content-text" :title="summarizeCheckContent(scope.row.checkContent)">
+              {{ summarizeCheckContent(scope.row.checkContent) }}
+            </span>
+            <el-button
+              v-if="scope.row.checkContent"
+              type="text"
+              size="mini"
+              @click="openCheckContentDrawer(scope.row)"
+            >详情</el-button>
           </div>
-          <div v-else>{{ scope.row.checkContent }}</div>
         </template>
       </el-table-column>
       <!-- <el-table-column label="检测反馈" align="center" prop="checkRes" /> -->
@@ -171,6 +103,23 @@
     <!-- 分页组件 -->
     <pagination v-show="total > 0" :total="total" :page.sync="queryParams.pageNo" :limit.sync="queryParams.pageSize"
                 @pagination="getList"/>
+
+    <el-drawer
+      title="检测内容详情"
+      :visible.sync="checkContentDrawerOpen"
+      size="52%"
+      append-to-body
+      destroy-on-close
+    >
+      <div v-if="checkContentDrawerRow" class="check-content-drawer">
+        <div class="drawer-meta">
+          <div><b>检测名称：</b>{{ checkContentDrawerRow.checkName || '-' }}</div>
+          <div><b>巡检时间：</b>{{ parseTime(checkContentDrawerRow.createTime) || '-' }}</div>
+        </div>
+        <pre v-if="isJson(checkContentDrawerRow.checkContent)" class="check-content-pre">{{ formatCheckContentPretty(checkContentDrawerRow.checkContent) }}</pre>
+        <div v-else class="check-content-plain">{{ checkContentDrawerRow.checkContent || '暂无内容' }}</div>
+      </div>
+    </el-drawer>
 
     <!-- 对话框(添加 / 修改) -->
     <el-dialog :title="title" :visible.sync="open" width="800px" v-dialogDrag append-to-body>
@@ -233,6 +182,8 @@ export default {
       list: [],
       rawList: [],
       dataSourceMode: 'taskDetail',
+      checkContentDrawerOpen: false,
+      checkContentDrawerRow: null,
       filterWorkshop: '',
       filterSystem: '',
       filterPond: '',
@@ -510,6 +461,39 @@ export default {
       } catch (e) {
         return false;
       }
+    },
+    /** 列表行摘要：避免多层嵌套表把行高撑到上千像素 */
+    summarizeCheckContent(raw) {
+      if (raw == null || raw === '') return '暂无内容';
+      if (!this.isJson(raw)) {
+        const text = String(raw).replace(/\s+/g, ' ').trim()
+        return text.length > 80 ? (text.slice(0, 80) + '…') : text
+      }
+      try {
+        const data = JSON.parse(raw)
+        const names = Object.values(data || {})
+          .map(v => (v && (v.typeName || v.detailTypeName || v.name)) || '')
+          .filter(Boolean)
+        const uniq = Array.from(new Set(names))
+        if (uniq.length) {
+          const head = uniq.slice(0, 4).join('、')
+          return uniq.length > 4 ? `${head} 等${uniq.length}项` : head
+        }
+        const keys = Object.keys(data || {})
+        if (keys.length) return `含 ${keys.length} 个检查块`
+      } catch (e) { /* ignore */ }
+      return '结构化检测内容'
+    },
+    formatCheckContentPretty(raw) {
+      try {
+        return JSON.stringify(JSON.parse(raw), null, 2)
+      } catch (e) {
+        return String(raw || '')
+      }
+    },
+    openCheckContentDrawer(row) {
+      this.checkContentDrawerRow = row || null
+      this.checkContentDrawerOpen = true
     },
 
     /** 过滤JSON数据，移除_fid结尾的键值对 */
@@ -825,7 +809,48 @@ export default {
   font-size: 12px;
   color: #9bb4d0;
 }
+.check-content-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.check-content-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #303133;
+  text-align: left;
+}
+.check-content-drawer {
+  padding: 0 16px 24px;
+}
+.drawer-meta {
+  margin-bottom: 12px;
+  line-height: 1.8;
+  color: #606266;
+}
+.check-content-pre {
+  margin: 0;
+  max-height: calc(100vh - 180px);
+  overflow: auto;
+  padding: 12px;
+  background: #0f1a26;
+  color: #d7e6ff;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.check-content-plain {
+  color: #303133;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
 .inspection-list-page >>> .inspection-main-table > .el-table__body-wrapper > table > tbody > tr > td {
-  vertical-align: top;
+  vertical-align: middle;
 }
 </style>

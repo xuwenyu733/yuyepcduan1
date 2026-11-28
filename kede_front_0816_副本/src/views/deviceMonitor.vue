@@ -584,20 +584,22 @@ export default {
       // 不在此处强制回填 selectedTypes，否则「全不选」会被立刻撤销
       const hasPie = Object.keys(this.energyByType || {}).some(k => Number(this.energyByType[k]) > 0)
       if (!hasPie) {
-        // 与系统总览「能耗统计及优化」同口径兜底，确保已授权账号两页设备能耗一致（无权账号已在上方拦截）
-        this.energyByType = Object.assign({}, DEFAULT_ENERGY_BY_TYPE)
-      }
-      if (forceTrend || !(this.energyTrend || []).length || (this.energyTrend || []).length < 2) {
-        this.energyTrend = buildTrend(start, end)
+        // 无真实能耗时保持空态，禁止用 DEMO 总和冒充与总览「对齐」
+        this.energyByType = {}
+        this.energyTrend = []
         return
       }
-      // 接口返回了时间点但无设备类型序列时，折线全为 0，看起来像空白
+      if (forceTrend || !(this.energyTrend || []).length || (this.energyTrend || []).length < 2) {
+        this.energyTrend = []
+        return
+      }
+      // 接口返回了时间点但无设备类型序列时，折线全为 0 —— 保持空，不强行合成演示曲线
       const names = (this.typeLegend || []).map(t => t.name)
       const hasSeries = (this.energyTrend || []).some((p) =>
         names.some((n) => p && p[n] != null && Number(p[n]) > 0)
       )
       if (!hasSeries) {
-        this.energyTrend = buildTrend(start, end)
+        this.energyTrend = []
       }
     },
     normalizeAllDateRanges() {
@@ -1110,22 +1112,22 @@ export default {
         const voltage = metrics.find(m => m.id === 'voltage')
         const current = metrics.find(m => m.id === 'current')
         const energy = metrics.find(m => m.id === 'energy_mom')
-        const hasTelemetry = (v) => {
+        // 仅真实电参越限才改状态；禁止用 currValue 冒充电流后回写报警污染 PMIS
+        const hasElectrical = (v) => {
           if (v == null || v === '') return false
-          const n = Number(v)
-          // 0 多为未接入/未上报，不当作越限故障（否则全员「故障」）
-          return Number.isFinite(n) && n !== 0
+          return Number.isFinite(Number(v))
         }
         ;(this.devices || []).forEach(d => {
           if (!d) return
           let warn = false
           let critical = false
-          if (voltage && hasTelemetry(d.voltage)) {
+          const hasRealElectrical = hasElectrical(d.voltage) || hasElectrical(d.current)
+          if (voltage && hasElectrical(d.voltage)) {
             const v = Number(d.voltage)
             if (v < voltage.criticalLow || v > voltage.criticalHigh) critical = true
             else if (v < voltage.warnLow || v > voltage.warnHigh) warn = true
           }
-          if (current && hasTelemetry(d.current)) {
+          if (current && hasElectrical(d.current)) {
             const c = Number(d.current)
             if (c < current.criticalLow || c > current.criticalHigh) critical = true
             else if (c < current.warnLow || c > current.warnHigh) warn = true
@@ -1137,13 +1139,14 @@ export default {
           }
           if (critical && d.status !== 'fault') {
             d.status = 'fault'
-            d.thresholdHit = true
+            d.thresholdHit = hasRealElectrical
           } else if (warn && d.status === 'running') {
             d.status = 'warn'
-            d.thresholdHit = true
+            d.thresholdHit = hasRealElectrical
           }
         })
-        ;(this.devices || []).filter(d => d.status === 'fault' && d.thresholdHit).slice(0, 5).forEach(d => {
+        // 仅对「确有真实电压/电流」且越限的故障回写，避免氨氮/信号被当成电流刷报警
+        ;(this.devices || []).filter(d => d.status === 'fault' && d.thresholdHit && (hasElectrical(d.voltage) || hasElectrical(d.current))).slice(0, 5).forEach(d => {
           const fmtMetric = (val, unit) => (val != null && val !== '' && Number.isFinite(Number(val))) ? `${val}${unit}` : '--'
           pushAlarmAndCreateTask({
             source: 'device',

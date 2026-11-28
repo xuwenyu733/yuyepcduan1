@@ -1,6 +1,5 @@
 <template>
   <div class="app-container">
-    <!-- 搜索工作栏 -->
     <el-form :model="queryParams" ref="queryForm" size="small" :inline="true" v-show="showSearch" label-width="80px">
       <el-form-item label="申请人" prop="applicantName">
         <el-input
@@ -10,26 +9,10 @@
           @keyup.enter.native="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="离职类型" prop="leaveType">
-        <el-select v-model="queryParams.leaveType" placeholder="请选择离职类型" clearable>
-          <el-option v-for="item in leaveTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
-        </el-select>
-      </el-form-item>
       <el-form-item label="审批状态" prop="status">
         <el-select v-model="queryParams.status" placeholder="请选择审批状态" clearable>
           <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
-      </el-form-item>
-      <el-form-item label="申请日期" prop="dateRange">
-        <el-date-picker
-          v-model="queryParams.dateRange"
-          style="width: 240px"
-          value-format="yyyy-MM-dd"
-          type="daterange"
-          range-separator="-"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-        />
       </el-form-item>
       <el-form-item>
         <el-button type="primary" icon="el-icon-search" @click="handleQuery">搜索</el-button>
@@ -37,19 +20,17 @@
       </el-form-item>
     </el-form>
 
-    <!-- 操作工具栏 -->
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
-        <el-button type="primary" plain icon="el-icon-plus" size="mini" @click="handleAdd">新增离职申请</el-button>
+        <el-button v-hasPermi="['pl:leave-apply:create']" type="primary" plain icon="el-icon-plus" size="mini" @click="handleAdd">新增离职申请</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="warning" plain icon="el-icon-download" size="mini" @click="handleExport">导出</el-button>
+        <el-button v-hasPermi="['pl:leave-apply:export']" type="warning" plain icon="el-icon-download" size="mini" @click="handleExport">导出</el-button>
       </el-col>
       <right-toolbar :showSearch.sync="showSearch" @queryTable="getList" />
     </el-row>
 
-    <!-- 列表 -->
-    <el-table v-loading="loading" :data="pagedList">
+    <el-table v-loading="loading" :data="list">
       <el-table-column label="申请编号" align="center" prop="applyNo" width="160" />
       <el-table-column label="申请人" align="center" prop="applicantName" width="120" />
       <el-table-column label="所属部门" align="center" prop="deptName" min-width="130" show-overflow-tooltip />
@@ -71,29 +52,32 @@
       <el-table-column label="申请时间" align="center" prop="createTime" width="170" />
       <el-table-column label="操作" align="center" width="220" class-name="small-padding fixed-width">
         <template v-slot="scope">
-          <el-button size="mini" type="text" icon="el-icon-view" @click="handleDetail(scope.row)">详情</el-button>
+          <el-button v-hasPermi="['pl:leave-apply:query']" size="mini" type="text" icon="el-icon-view" @click="handleDetail(scope.row)">详情</el-button>
           <el-button
-            v-if="scope.row.status === 0"
+            v-if="Number(scope.row.status) === 0"
+            v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
             icon="el-icon-edit"
             @click="handleUpdate(scope.row)"
           >修改</el-button>
           <el-button
-            v-if="scope.row.status === 0"
+            v-if="Number(scope.row.status) === 0"
+            v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
             icon="el-icon-check"
             @click="handleApprove(scope.row, 1)"
           >通过</el-button>
           <el-button
-            v-if="scope.row.status === 0"
+            v-if="Number(scope.row.status) === 0"
+            v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
             icon="el-icon-close"
             @click="handleApprove(scope.row, 2)"
           >驳回</el-button>
-          <el-button size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
+          <el-button v-hasPermi="['pl:leave-apply:delete']" size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -106,7 +90,6 @@
       @pagination="getList"
     />
 
-    <!-- 新增 / 修改对话框 -->
     <el-dialog :title="title" :visible.sync="open" width="680px" append-to-body>
       <el-form ref="form" :model="form" :rules="rules" label-width="110px">
         <el-row :gutter="16">
@@ -167,12 +150,11 @@
         </el-form-item>
       </el-form>
       <div slot="footer" class="dialog-footer">
-        <el-button type="primary" @click="submitForm">确 定</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitForm">确 定</el-button>
         <el-button @click="cancel">取 消</el-button>
       </div>
     </el-dialog>
 
-    <!-- 详情对话框 -->
     <el-dialog title="离职申请详情" :visible.sync="detailOpen" width="640px" append-to-body>
       <el-descriptions :column="2" border size="small" v-if="detailRow">
         <el-descriptions-item label="申请编号">{{ detailRow.applyNo }}</el-descriptions-item>
@@ -201,7 +183,14 @@
 
 <script>
 import { UserInfoKey } from '@/utils/constants'
-import { getTenantId } from '@/utils/auth'
+import {
+  createLeaveApply,
+  updateLeaveApply,
+  deleteLeaveApply,
+  getLeaveApply,
+  getLeaveApplyPage,
+  approveLeaveApply
+} from '@/api/fish/leaveApply'
 
 const LEAVE_TYPE_OPTIONS = [
   { value: 'personal', label: '个人原因辞职' },
@@ -216,20 +205,14 @@ const STATUS_OPTIONS = [
   { value: 2, label: '已驳回', tag: 'danger' }
 ]
 
-function formatNow() {
-  const d = new Date()
-  const p = n => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-
 export default {
   name: 'LeaveApply',
   data() {
     return {
       loading: false,
+      submitting: false,
       showSearch: true,
-      allList: [],
-      filteredList: [],
+      list: [],
       total: 0,
       open: false,
       detailOpen: false,
@@ -241,9 +224,7 @@ export default {
         pageNo: 1,
         pageSize: 10,
         applicantName: '',
-        leaveType: '',
-        status: null,
-        dateRange: []
+        status: null
       },
       form: {},
       rules: {
@@ -254,42 +235,15 @@ export default {
       }
     }
   },
-  computed: {
-    pagedList() {
-      const start = (this.queryParams.pageNo - 1) * this.queryParams.pageSize
-      return this.filteredList.slice(start, start + this.queryParams.pageSize)
-    }
-  },
   created() {
-    this.loadStorage()
     this.getList()
   },
   methods: {
-    storageKey() {
-      const tenantId = getTenantId() || '1'
-      return `kede:hr:leaveApply:v1:t${tenantId}`
-    },
     currentUserInfo() {
       try {
         return JSON.parse(localStorage.getItem(UserInfoKey) || '{}') || {}
       } catch (e) {
         return {}
-      }
-    },
-    loadStorage() {
-      try {
-        const raw = localStorage.getItem(this.storageKey())
-        const parsed = raw ? JSON.parse(raw) : []
-        this.allList = Array.isArray(parsed) ? parsed : []
-      } catch (e) {
-        this.allList = []
-      }
-    },
-    saveStorage() {
-      try {
-        localStorage.setItem(this.storageKey(), JSON.stringify(this.allList))
-      } catch (e) {
-        console.warn('[LeaveApply] save storage failed', e)
       }
     },
     getLeaveTypeLabel(val) {
@@ -306,23 +260,19 @@ export default {
     },
     getList() {
       this.loading = true
-      const { applicantName, leaveType, status, dateRange } = this.queryParams
-      const nameKw = String(applicantName || '').trim().toLowerCase()
-      const startDate = Array.isArray(dateRange) && dateRange[0] ? dateRange[0] : ''
-      const endDate = Array.isArray(dateRange) && dateRange[1] ? dateRange[1] : ''
-      this.filteredList = this.allList.filter(row => {
-        if (nameKw && !String(row.applicantName || '').toLowerCase().includes(nameKw)) return false
-        if (leaveType && row.leaveType !== leaveType) return false
-        if (status !== null && status !== '' && status !== undefined && Number(row.status) !== Number(status)) return false
-        if (startDate || endDate) {
-          const day = String(row.createTime || '').slice(0, 10)
-          if (startDate && day < startDate) return false
-          if (endDate && day > endDate) return false
-        }
-        return true
+      const params = {
+        pageNo: this.queryParams.pageNo,
+        pageSize: this.queryParams.pageSize,
+        applicantName: this.queryParams.applicantName || undefined,
+        status: this.queryParams.status === null || this.queryParams.status === '' ? undefined : this.queryParams.status
+      }
+      getLeaveApplyPage(params).then(res => {
+        const data = (res && res.data) || {}
+        this.list = data.list || []
+        this.total = Number(data.total || 0)
+      }).finally(() => {
+        this.loading = false
       })
-      this.total = this.filteredList.length
-      this.loading = false
     },
     handleQuery() {
       this.queryParams.pageNo = 1
@@ -331,16 +281,13 @@ export default {
     resetQuery() {
       this.resetForm('queryForm')
       this.queryParams.applicantName = ''
-      this.queryParams.leaveType = ''
       this.queryParams.status = null
-      this.queryParams.dateRange = []
       this.handleQuery()
     },
     reset() {
       const user = this.currentUserInfo()
       this.form = {
         id: null,
-        applyNo: '',
         applicantName: user.nickname || user.username || (this.$store.getters && this.$store.getters.nickname) || '',
         deptName: (user.deptDO && user.deptDO.name) || user.deptName || '',
         postName: '',
@@ -348,10 +295,7 @@ export default {
         entryDate: '',
         expectedLeaveDate: '',
         reason: '',
-        handoverNote: '',
-        status: 0,
-        approveRemark: '',
-        createTime: ''
+        handoverNote: ''
       }
       this.resetForm('form')
     },
@@ -362,13 +306,20 @@ export default {
     },
     handleUpdate(row) {
       this.reset()
-      this.form = Object.assign({}, row)
-      this.title = '修改离职申请'
-      this.open = true
+      getLeaveApply(row.id).then(res => {
+        this.form = Object.assign({}, res.data || row)
+        this.title = '修改离职申请'
+        this.open = true
+      })
     },
     handleDetail(row) {
-      this.detailRow = Object.assign({}, row)
-      this.detailOpen = true
+      getLeaveApply(row.id).then(res => {
+        this.detailRow = Object.assign({}, res.data || row)
+        this.detailOpen = true
+      }).catch(() => {
+        this.detailRow = Object.assign({}, row)
+        this.detailOpen = true
+      })
     },
     cancel() {
       this.open = false
@@ -377,29 +328,15 @@ export default {
     submitForm() {
       this.$refs.form.validate(valid => {
         if (!valid) return
-        if (this.form.id != null) {
-          const idx = this.allList.findIndex(item => item.id === this.form.id)
-          if (idx >= 0) {
-            this.$set(this.allList, idx, Object.assign({}, this.allList[idx], this.form))
-          }
-          this.saveStorage()
-          this.$modal.msgSuccess('修改成功')
+        this.submitting = true
+        const req = this.form.id != null ? updateLeaveApply(this.form) : createLeaveApply(this.form)
+        req.then(() => {
+          this.$modal.msgSuccess(this.form.id != null ? '修改成功' : '提交成功')
           this.open = false
           this.getList()
-          return
-        }
-        const now = Date.now()
-        const record = Object.assign({}, this.form, {
-          id: now,
-          applyNo: `LZ${String(now).slice(-8)}`,
-          status: 0,
-          createTime: formatNow()
+        }).finally(() => {
+          this.submitting = false
         })
-        this.allList.unshift(record)
-        this.saveStorage()
-        this.$modal.msgSuccess('提交成功')
-        this.open = false
-        this.getList()
       })
     },
     handleApprove(row, nextStatus) {
@@ -409,33 +346,31 @@ export default {
         cancelButtonText: '取消',
         inputPlaceholder: `确认${actionLabel}该离职申请`
       }).then(({ value }) => {
-        const idx = this.allList.findIndex(item => item.id === row.id)
-        if (idx >= 0) {
-          this.$set(this.allList, idx, Object.assign({}, this.allList[idx], {
-            status: nextStatus,
-            approveRemark: value || `已${actionLabel}`
-          }))
-          this.saveStorage()
-          this.getList()
-          this.$modal.msgSuccess(`已${actionLabel}`)
-        }
+        return approveLeaveApply({
+          id: row.id,
+          status: nextStatus,
+          approveRemark: value || `已${actionLabel}`
+        })
+      }).then(() => {
+        this.getList()
+        this.$modal.msgSuccess(`已${actionLabel}`)
       }).catch(() => {})
     },
     handleDelete(row) {
       this.$modal.confirm(`是否确认删除离职申请「${row.applyNo}」？`).then(() => {
-        this.allList = this.allList.filter(item => item.id !== row.id)
-        this.saveStorage()
+        return deleteLeaveApply(row.id)
+      }).then(() => {
         this.getList()
         this.$modal.msgSuccess('删除成功')
       }).catch(() => {})
     },
     handleExport() {
-      if (!this.filteredList.length) {
+      if (!this.list.length) {
         this.$modal.msgWarning('当前没有可导出的数据')
         return
       }
       const headers = ['申请编号', '申请人', '所属部门', '岗位', '离职类型', '入职日期', '预计离职日期', '离职原因', '审批状态', '申请时间']
-      const rows = this.filteredList.map(r => [
+      const rows = this.list.map(r => [
         r.applyNo,
         r.applicantName,
         r.deptName,

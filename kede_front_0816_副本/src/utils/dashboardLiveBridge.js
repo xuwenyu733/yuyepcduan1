@@ -85,6 +85,7 @@ function normalizeMonitor(data) {
   if (!data) {
     return {
       waterAsOf: '',
+      waterSource: '',
       waterRealtime: [],
       waterTrend: [],
       devices: [],
@@ -98,7 +99,8 @@ function normalizeMonitor(data) {
     status: d.status || 'stopped',
     workshop: d.workshop || '',
     voltage: d.voltage != null ? Number(d.voltage) : null,
-    current: d.current != null ? Number(d.current) : (d.currValue != null ? Number(d.currValue) : null),
+    // 禁止把业务 currValue（氨氮/信号等）当成电流 A
+    current: d.current != null ? Number(d.current) : null,
     frequency: d.frequency != null ? Number(d.frequency) : null,
     currValue: d.currValue != null ? Number(d.currValue) : null,
     unit: d.unit || '',
@@ -135,6 +137,7 @@ function normalizeMonitor(data) {
   }))
   return {
     waterAsOf: data.waterAsOf || '',
+    waterSource: data.waterSource || '',
     waterRealtime,
     waterTrend,
     waterTrend7d: mapTrend(data.waterTrend7d),
@@ -204,7 +207,7 @@ export async function fetchOverviewMonitor(force = false, options = {}) {
       console.warn('[dashboardLive] monitor api', e && e.message)
     }
     fromApi = await mergeWithAssembled(fromApi)
-    // 全厂水质优先保留库表全厂汇总；仅在库表缺失某项指标（或整表为空）时用门头沟 IoT 补齐，避免单车间网关覆盖全厂导致多项指标变空
+    // 门头沟 IoT 实时优先：zk_device_record 种子常为数月前，不能盖住真实现场值
     try {
       const iot = await fishApi.getMentougouWaterLive()
       if (iot && iot.code === 0 && iot.data && (iot.data.waterRealtime || []).length) {
@@ -212,25 +215,9 @@ export async function fetchOverviewMonitor(force = false, options = {}) {
         const hasVal = iotRows.some((w) => w && w.value != null)
         if (hasVal) {
           fromApi = fromApi || normalizeMonitor(null)
-          const existing = Array.isArray(fromApi.waterRealtime) ? fromApi.waterRealtime : []
-          const existingHasAny = existing.some((w) => w && w.value != null)
-          if (!existingHasAny) {
-            fromApi.waterRealtime = iotRows
-          } else {
-            const iotByKey = new Map()
-            iotRows.forEach((w) => {
-              if (w && w.value != null) {
-                if (w.key) iotByKey.set(String(w.key), w)
-                if (w.name) iotByKey.set(String(w.name), w)
-              }
-            })
-            fromApi.waterRealtime = existing.map((w) => {
-              if (!w || w.value != null) return w
-              const fill = iotByKey.get(String(w.key || '')) || iotByKey.get(String(w.name || ''))
-              return fill ? Object.assign({}, w, { value: fill.value, status: fill.status || w.status }) : w
-            })
-          }
-          if (!fromApi.waterAsOf && iot.data.waterAsOf) fromApi.waterAsOf = iot.data.waterAsOf
+          fromApi.waterRealtime = iotRows
+          if (iot.data.waterAsOf) fromApi.waterAsOf = iot.data.waterAsOf
+          fromApi.waterSource = iot.data.source || 'mentougou-hflrwl'
         }
       }
     } catch (eIot) {
@@ -377,6 +364,7 @@ function mergeMonitorPreferApi(base, api) {
   if ((api.waterTrend || []).length) out.waterTrend = api.waterTrend
   if (api.energyNote) out.energyNote = api.energyNote
   if (api.waterAsOf) out.waterAsOf = api.waterAsOf
+  if (api.waterSource) out.waterSource = api.waterSource
   return out
 }
 
@@ -456,7 +444,7 @@ async function assembleDeviceMonitorFromLegacyApis() {
       status: st === '1' ? 'running' : (st === '-1' ? 'maintenance' : 'stopped'),
       workshop: d.workshopName || '',
       voltage: null,
-      current: d.currValue != null ? Number(d.currValue) : null,
+      current: null,
       frequency: null,
       currValue: d.currValue != null ? Number(d.currValue) : null,
       unit: d.deviceUnit || '',
@@ -479,8 +467,8 @@ async function assembleDeviceMonitorFromLegacyApis() {
     waterTrend: [],
     devices,
     faultMonth,
-    energy: defaultEnergyList(),
-    energyNote: '电度汇总兜底（接口超时/查询失败时）',
+    energy: [],
+    energyNote: '本部门暂无分部门能耗数据',
     energyTrend: [],
     backwash: derived.backwash,
     aerator: derived.aerator,
@@ -490,13 +478,10 @@ async function assembleDeviceMonitorFromLegacyApis() {
 }
 
 async function assembleMonitorFromLegacyApis() {
-  const [devRes, alarmRes, temp, oxygen, ph, ammonia] = await Promise.all([
+  // 水质不再从 zk_device_record 单点种子拼装（常为数月前）；留给门头沟 IoT 覆盖
+  const [devRes, alarmRes] = await Promise.all([
     getZkDevicePage({ pageNo: 1, pageSize: 80 }),
-    getZkDeviceAlarmPage({ pageNo: 1, pageSize: 100 }),
-    latestMetric('do_temp_1'),
-    latestMetric('do_oxygen_1'),
-    latestMetric('ph_ph_1'),
-    latestMetric('do_nh4_1')
+    getZkDeviceAlarmPage({ pageNo: 1, pageSize: 100 })
   ])
   const devices = ((devRes && devRes.data && devRes.data.list) || []).map((d) => {
     const st = String(d.status == null ? '' : d.status)
@@ -512,7 +497,7 @@ async function assembleMonitorFromLegacyApis() {
       status: st === '1' ? 'running' : (st === '-1' ? 'maintenance' : 'stopped'),
       workshop: d.workshopName || '',
       voltage: null,
-      current: d.currValue != null ? Number(d.currValue) : null,
+      current: null,
       frequency: null,
       currValue: d.currValue != null ? Number(d.currValue) : null,
       unit: d.deviceUnit || '',
@@ -521,12 +506,7 @@ async function assembleMonitorFromLegacyApis() {
       system
     }
   })
-  const waterRealtime = [
-    { name: '水温', unit: '°C', value: temp, range: '10-30', status: temp == null ? 'unknown' : 'normal', key: 'temp' },
-    { name: 'pH值', unit: '', value: ph, range: '6.5-8.5', status: ph == null ? 'unknown' : 'normal', key: 'ph' },
-    { name: '溶解氧', unit: 'mg/L', value: oxygen, range: '≥5.0', status: oxygen == null ? 'unknown' : 'normal', key: 'oxygen' },
-    { name: '氨氮', unit: 'mg/L', value: ammonia, range: '<0.5', status: ammonia == null ? 'unknown' : 'normal', key: 'ammonia' }
-  ]
+  const waterRealtime = []
   const faultMap = {}
   ;((alarmRes && alarmRes.data && alarmRes.data.list) || []).forEach((a) => {
     const name = (a.warnDevice || a.warnName || '未命名').trim() || '未命名'
@@ -534,20 +514,7 @@ async function assembleMonitorFromLegacyApis() {
   })
   const faultMonth = Object.keys(faultMap).map((name) => ({ name, count: faultMap[name] }))
     .sort((a, b) => b.count - a.count).slice(0, 10)
-  const t0 = temp != null ? Number(temp) : 25
-  const o0 = oxygen != null ? Number(oxygen) : 7.2
-  const p0 = ph != null ? Number(ph) : 7.4
   const waterTrend = []
-  for (let i = 0; i < 12; i++) {
-    const wave = Math.sin(i / 2.5) * 0.35
-    const h = String(i * 2).padStart(2, '0') + ':00'
-    waterTrend.push({
-      time: h,
-      temp: Number((t0 + wave * 0.4).toFixed(2)),
-      oxygen: Number((o0 + wave * 0.25).toFixed(2)),
-      ph: Number((p0 + wave * 0.03).toFixed(2))
-    })
-  }
   const allowDemoPanels = isPlatformUnscopedAdmin() && resolveCurrentUserDeptId() == null
   // 优先用本部门设备列表推导面板（车间/系统与设备表一致，不会被站点白名单滤空）
   const derived = derivePanelsFromDevices(devices)
@@ -559,8 +526,8 @@ async function assembleMonitorFromLegacyApis() {
     waterTrend30d: waterTrend,
     devices,
     faultMonth,
-    energy: defaultEnergyList(),
-    energyNote: '电度汇总兜底（接口超时/查询失败时）',
+    energy: [],
+    energyNote: '本部门暂无分部门能耗数据',
     energyTrend: [],
     // 监控大接口超时后补齐反冲洗 / 增氧面板；部门用户禁止注入全厂「车间1/2/3」种子
     backwash: derived.backwash.length
