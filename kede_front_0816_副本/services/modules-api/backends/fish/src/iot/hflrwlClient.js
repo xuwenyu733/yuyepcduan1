@@ -34,6 +34,9 @@ let cachedAccessToken = ''
 let cachedAccessExpireAt = 0
 let cachedIotToken = ''
 let cachedIotExpireAt = 0
+let loginInflight = null
+let meIotInflight = null
+const STALE_CACHE_MS = Math.max(60000, Number(process.env.HFLRWL_STALE_CACHE_MS || 10 * 60 * 1000))
 /** @type {Map<string, Promise<any>>} */
 const inflightByDevice = new Map()
 /** @type {Map<string, { at: number, data: any }>} */
@@ -234,6 +237,13 @@ function getPropertiesHistory(deviceId, options = {}) {
       historyCacheByKey.set(rawKey, { at: now(), data: raw })
       return raw
     })
+    .catch((err) => {
+      if (hit && now() - hit.at < STALE_CACHE_MS) {
+        console.warn('[hflrwl] history failed, using stale cache:', (err && err.message) || err)
+        return hit.data
+      }
+      throw err
+    })
     .finally(() => {
       historyInflightByKey.delete(rawKey)
     })
@@ -244,35 +254,47 @@ function getPropertiesHistory(deviceId, options = {}) {
 
 async function login() {
   if (cachedAccessToken && now() < cachedAccessExpireAt) return cachedAccessToken
-  const data = await httpJson('POST', '/open/auth/login', {
-    headers: { Authorization: '' },
-    body: { username: USERNAME, password: PASSWORD }
+  if (loginInflight) return loginInflight
+  loginInflight = (async () => {
+    const data = await httpJson('POST', '/open/auth/login', {
+      headers: { Authorization: '' },
+      body: { username: USERNAME, password: PASSWORD }
+    })
+    if (!data || Number(data.code) !== 0 || !data.data || !data.data.accessToken) {
+      throw new Error((data && data.msg) || 'hflrwl 登录失败')
+    }
+    cachedAccessToken = String(data.data.accessToken)
+    const ttlMs = Number(data.data.expiresTime) > now()
+      ? Math.max(60_000, Number(data.data.expiresTime) - now() - 60_000)
+      : 25 * 60 * 1000
+    cachedAccessExpireAt = now() + Math.min(ttlMs, 30 * 60 * 1000)
+    cachedIotToken = ''
+    cachedIotExpireAt = 0
+    return cachedAccessToken
+  })().finally(() => {
+    loginInflight = null
   })
-  if (!data || Number(data.code) !== 0 || !data.data || !data.data.accessToken) {
-    throw new Error((data && data.msg) || 'hflrwl 登录失败')
-  }
-  cachedAccessToken = String(data.data.accessToken)
-  const ttlMs = Number(data.data.expiresTime) > now()
-    ? Math.max(60_000, Number(data.data.expiresTime) - now() - 60_000)
-    : 25 * 60 * 1000
-  cachedAccessExpireAt = now() + Math.min(ttlMs, 30 * 60 * 1000)
-  cachedIotToken = ''
-  cachedIotExpireAt = 0
-  return cachedAccessToken
+  return loginInflight
 }
 
 async function meIot() {
   if (cachedIotToken && now() < cachedIotExpireAt) return cachedIotToken
-  const accessToken = await login()
-  const data = await httpJson('GET', '/open/auth/me-iot', {
-    headers: { Authorization: `Bearer ${accessToken}` }
+  if (meIotInflight) return meIotInflight
+  meIotInflight = (async () => {
+    const accessToken = await login()
+    const data = await httpJson('GET', '/open/auth/me-iot', {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    })
+    if (!data || Number(data.code) !== 0 || !data.data || !data.data.token) {
+      throw new Error((data && data.msg) || 'hflrwl me-iot 失败')
+    }
+    cachedIotToken = String(data.data.token)
+    cachedIotExpireAt = now() + 10 * 60 * 1000
+    return cachedIotToken
+  })().finally(() => {
+    meIotInflight = null
   })
-  if (!data || Number(data.code) !== 0 || !data.data || !data.data.token) {
-    throw new Error((data && data.msg) || 'hflrwl me-iot 失败')
-  }
-  cachedIotToken = String(data.data.token)
-  cachedIotExpireAt = now() + 10 * 60 * 1000
-  return cachedIotToken
+  return meIotInflight
 }
 
 async function fetchLatestRaw(deviceId = DEVICE_ID) {
@@ -328,6 +350,13 @@ function getLatest(deviceId) {
     .then((data) => {
       latestCacheByDevice.set(id, { at: now(), data })
       return data
+    })
+    .catch((err) => {
+      if (hit && now() - hit.at < STALE_CACHE_MS) {
+        console.warn('[hflrwl] latest failed, using stale cache:', (err && err.message) || err)
+        return hit.data
+      }
+      throw err
     })
     .finally(() => {
       inflightByDevice.delete(id)

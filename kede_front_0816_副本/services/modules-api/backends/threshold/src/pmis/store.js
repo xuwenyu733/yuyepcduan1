@@ -83,25 +83,50 @@ function normalizeDeviceModule(device) {
   return next
 }
 
-async function loadStoreFromDb() {
-  const store = clone(seed)
-  const rows = await queryOne(
-    `select * from ${NEW.moduleConfig} where isDel=0 and biz_id not in ('__bootstrap__','__link_migrate__')`
-  )
-  for (const row of rows) {
-    const moduleId = pick(row, 'module_id')
-    if (!moduleId) continue
-    try {
-      const parsed = JSON.parse(pick(row, 'config_json') || '{}')
-      store[moduleId] = parsed
-    } catch (e) {
-      /* keep seed */
-    }
+const STORE_CACHE_TTL_MS = Math.max(5000, Number(process.env.THRESHOLD_CACHE_MS || 30000))
+let cachedStore = null
+let cachedStoreAt = 0
+let storeLoadInflight = null
+
+function invalidateStoreCache() {
+  cachedStore = null
+  cachedStoreAt = 0
+}
+
+async function loadStoreFromDb(force = false) {
+  const nowTs = Date.now()
+  if (!force && cachedStore && nowTs - cachedStoreAt < STORE_CACHE_TTL_MS) {
+    return clone(cachedStore)
   }
-  if (!store.meta) store.meta = clone(seed.meta)
-  store.meta.moduleCount = MODULES.length
-  store.device = normalizeDeviceModule(store.device)
-  return store
+  if (!force && storeLoadInflight) {
+    return clone(await storeLoadInflight)
+  }
+  storeLoadInflight = (async () => {
+    const store = clone(seed)
+    const rows = await queryOne(
+      `select * from ${NEW.moduleConfig} where isDel=0 and biz_id not in ('__bootstrap__','__link_migrate__')`,
+      { cacheTtlMs: STORE_CACHE_TTL_MS }
+    )
+    for (const row of rows) {
+      const moduleId = pick(row, 'module_id')
+      if (!moduleId) continue
+      try {
+        const parsed = JSON.parse(pick(row, 'config_json') || '{}')
+        store[moduleId] = parsed
+      } catch (e) {
+        /* keep seed */
+      }
+    }
+    if (!store.meta) store.meta = clone(seed.meta)
+    store.meta.moduleCount = MODULES.length
+    store.device = normalizeDeviceModule(store.device)
+    cachedStore = store
+    cachedStoreAt = Date.now()
+    return store
+  })().finally(() => {
+    storeLoadInflight = null
+  })
+  return clone(await storeLoadInflight)
 }
 
 
@@ -152,7 +177,7 @@ async function getModule(id) {
 }
 
 async function saveModule(id, data) {
-  const store = await loadStoreFromDb()
+  const store = await loadStoreFromDb(true)
   if (!store[id] && id !== 'meta') return null
   const lastSaved = nowDate()
   await upsertModule(id, id === 'device' ? normalizeDeviceModule(data) : clone(data), {
@@ -161,6 +186,7 @@ async function saveModule(id, data) {
   })
   const meta = { ...(store.meta || seed.meta), lastSaved, moduleCount: MODULES.length }
   await upsertModule('meta', meta, { lastSaved, version: meta.version })
+  invalidateStoreCache()
   return clone(data)
 }
 
@@ -175,9 +201,11 @@ async function saveAll(payload) {
       })
     }
   }
-  const store = await loadStoreFromDb()
+  invalidateStoreCache()
+  const store = await loadStoreFromDb(true)
   const meta = { ...(store.meta || seed.meta), lastSaved, moduleCount: MODULES.length }
   await upsertModule('meta', meta, { lastSaved, version: meta.version })
+  invalidateStoreCache()
   return getAll()
 }
 
@@ -191,6 +219,7 @@ async function resetAll() {
       version: fresh.meta.version
     })
   }
+  invalidateStoreCache()
   return getAll()
 }
 

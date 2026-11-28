@@ -2,7 +2,8 @@ $editorTabsborderColor: #121315;
 body, html{
   margin: 0;
   padding: 0;
-  background: #fff;
+  background: #0a1520;
+  overscroll-behavior-y: none;
   -moz-osx-font-smoothing: grayscale;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;

@@ -204,15 +204,33 @@ export async function fetchOverviewMonitor(force = false, options = {}) {
       console.warn('[dashboardLive] monitor api', e && e.message)
     }
     fromApi = await mergeWithAssembled(fromApi)
-    // 门头沟 IoT 覆盖水质实时（有值才盖）
+    // 全厂水质优先保留库表全厂汇总；仅在库表缺失某项指标（或整表为空）时用门头沟 IoT 补齐，避免单车间网关覆盖全厂导致多项指标变空
     try {
       const iot = await fishApi.getMentougouWaterLive()
       if (iot && iot.code === 0 && iot.data && (iot.data.waterRealtime || []).length) {
-        const hasVal = iot.data.waterRealtime.some((w) => w && w.value != null)
+        const iotRows = iot.data.waterRealtime
+        const hasVal = iotRows.some((w) => w && w.value != null)
         if (hasVal) {
           fromApi = fromApi || normalizeMonitor(null)
-          fromApi.waterRealtime = iot.data.waterRealtime
-          if (iot.data.waterAsOf) fromApi.waterAsOf = iot.data.waterAsOf
+          const existing = Array.isArray(fromApi.waterRealtime) ? fromApi.waterRealtime : []
+          const existingHasAny = existing.some((w) => w && w.value != null)
+          if (!existingHasAny) {
+            fromApi.waterRealtime = iotRows
+          } else {
+            const iotByKey = new Map()
+            iotRows.forEach((w) => {
+              if (w && w.value != null) {
+                if (w.key) iotByKey.set(String(w.key), w)
+                if (w.name) iotByKey.set(String(w.name), w)
+              }
+            })
+            fromApi.waterRealtime = existing.map((w) => {
+              if (!w || w.value != null) return w
+              const fill = iotByKey.get(String(w.key || '')) || iotByKey.get(String(w.name || ''))
+              return fill ? Object.assign({}, w, { value: fill.value, status: fill.status || w.status }) : w
+            })
+          }
+          if (!fromApi.waterAsOf && iot.data.waterAsOf) fromApi.waterAsOf = iot.data.waterAsOf
         }
       }
     } catch (eIot) {

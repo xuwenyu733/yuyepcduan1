@@ -16,9 +16,15 @@ let lastOkAt = 0
 let lastError = ''
 let lastSaved = null
 let tickCount = 0
+let consecutiveFailures = 0
+let nextAllowedAt = 0
+const MAX_BACKOFF_MS = 5 * 60 * 1000
 
-async function sampleOnce({ writeHistory = true } = {}) {
+async function sampleOnce({ writeHistory = true, force = false } = {}) {
   if (running) return { skipped: true, reason: 'inflight' }
+  if (!force && nextAllowedAt > Date.now()) {
+    return { skipped: true, reason: 'backoff' }
+  }
   running = true
   try {
     const latest = await getLatest(DEVICE_ID)
@@ -26,6 +32,8 @@ async function sampleOnce({ writeHistory = true } = {}) {
     lastOkAt = Date.now()
     lastError = ''
     lastSaved = saved
+    consecutiveFailures = 0
+    nextAllowedAt = 0
     tickCount += 1
     if (tickCount <= 3 || tickCount % 20 === 0) {
       console.log(
@@ -35,7 +43,12 @@ async function sampleOnce({ writeHistory = true } = {}) {
     return { ok: true, live, saved }
   } catch (err) {
     lastError = String((err && err.message) || err)
-    console.warn('[fish/iot/sampler]', lastError)
+    consecutiveFailures += 1
+    const backoffMs = Math.min(MAX_BACKOFF_MS, INTERVAL_MS * Math.pow(2, Math.min(consecutiveFailures - 1, 4)))
+    nextAllowedAt = Date.now() + backoffMs
+    if (consecutiveFailures <= 3 || consecutiveFailures % 10 === 0) {
+      console.warn(`[fish/iot/sampler] fail(#${consecutiveFailures}, backoff=${Math.round(backoffMs / 1000)}s):`, lastError)
+    }
     return { ok: false, error: lastError }
   } finally {
     running = false

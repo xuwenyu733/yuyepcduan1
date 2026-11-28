@@ -23,6 +23,51 @@ const modulesHttp = axios.create({
   headers: { 'Content-Type': 'application/json;charset=utf-8' }
 })
 
+// 相同 GET 请求单飞合并，避免多组件/轮询并发重复打爆 modules-api
+const inflightGetMap = new Map()
+
+function buildGetKey(url, config) {
+  const params = config && config.params ? config.params : null
+  let qs = ''
+  if (params && typeof params === 'object') {
+    qs = Object.keys(params)
+      .sort()
+      .map(k => `${k}=${params[k] == null ? '' : String(params[k])}`)
+      .join('&')
+  }
+  return `${url}?${qs}`
+}
+
+function isTransientGetError(err) {
+  const status = err && err.response && err.response.status
+  if (status === 502 || status === 503 || status === 504) return true
+  const msg = String((err && err.message) || '')
+  return /network error|timeout|ECONNRESET/i.test(msg)
+}
+
+const rawGet = modulesHttp.get.bind(modulesHttp)
+modulesHttp.get = function dedupedGet(url, config) {
+  if (config && config.noDedupe) {
+    return rawGet(url, config)
+  }
+  const key = buildGetKey(url, config)
+  if (inflightGetMap.has(key)) {
+    return inflightGetMap.get(key)
+  }
+  const req = rawGet(url, config)
+    .catch(err => {
+      if (isTransientGetError(err) && !(config && config.noRetry)) {
+        return new Promise(resolve => setTimeout(resolve, 300)).then(() => rawGet(url, config))
+      }
+      throw err
+    })
+    .finally(() => {
+      inflightGetMap.delete(key)
+    })
+  inflightGetMap.set(key, req)
+  return req
+}
+
 modulesHttp.interceptors.response.use(
   res => {
     const payload = res.data

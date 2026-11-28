@@ -42,9 +42,4 @@ export default {
 #app .theme-picker {
   display: none;
 }
-.application-assistant ::v-deep .ai-assistant-text {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
 </style>

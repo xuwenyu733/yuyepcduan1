@@ -794,9 +794,9 @@ export default {
             pondName: p.name || pondNo,
             workshopName: this.selectedWorkshop ? this.selectedWorkshop.name : '',
             pondSystemName: this.selectedSystem ? this.selectedSystem.name : '',
-            title: `饵料系数超标 ${pondNo} FCR=${fcr}`,
+            title: `饵料系数超标 ${pondNo} 饵料系数=${fcr}`,
             content: `目标 ${this.FCR_MIN}~${this.FCR_MAX}；日均增重 ${Number(p.avgWeightGain || 0).toFixed(1)}g/天；投喂 ${Number(p.totalFeedAmount || 0).toFixed(1)}kg；净增重 ${Number(p.accumulatedWeightGain || 0).toFixed(1)}kg`,
-            taskTitle: `巡检核查：${pondNo} 饵料系数异常(FCR ${fcr})`,
+            taskTitle: `巡检核查：${pondNo} 饵料系数异常(饵料系数 ${fcr})`,
             level,
             period: 'day',
           });
@@ -808,7 +808,7 @@ export default {
             pondSystemName: this.selectedSystem ? this.selectedSystem.name : '',
             fcr: Number(p.actualFCR || 0),
             fcrMax: this.FCR_MAX,
-            title: `饵料系数超标 ${pondNo} FCR=${fcr}`
+            title: `饵料系数超标 ${pondNo} 饵料系数=${fcr}`
           });
         }
       } catch (e) {
@@ -909,7 +909,7 @@ export default {
           const pondNo = p.pondDetailNum || p.name || '';
           const fcr = Number(p.actualFCR || 0).toFixed(2);
           const level = p.status === 'danger' ? 'urgent' : 'priority';
-          const title = `饵料系数超标 ${pondNo} FCR=${fcr}`;
+          const title = `饵料系数超标 ${pondNo} 饵料系数=${fcr}`;
           const res = await pushAlarmAndCreateTask({
             source: 'fcr',
             category: 'fish',
@@ -919,7 +919,7 @@ export default {
             pondSystemName: this.selectedSystem ? this.selectedSystem.name : '',
             title,
             content: `目标 ${this.FCR_MIN}~${this.FCR_MAX}；日均增重 ${Number(p.avgWeightGain || 0).toFixed(1)}g/天；投喂 ${Number(p.totalFeedAmount || 0).toFixed(1)}kg；净增重 ${Number(p.accumulatedWeightGain || 0).toFixed(1)}kg`,
-            taskTitle: `巡检核查：${pondNo} 饵料系数异常(FCR ${fcr})`,
+            taskTitle: `巡检核查：${pondNo} 饵料系数异常(饵料系数 ${fcr})`,
             level,
             period: 'day',
           });

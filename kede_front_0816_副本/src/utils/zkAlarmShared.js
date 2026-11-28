@@ -32,10 +32,119 @@ const CATEGORY_CN = {
   device: '设备',
   equip: '设备',
   equipment: '设备',
+  water: '水质',
+  fish: '鱼类',
+  person: '人员',
+  human: '人员',
+  alarm: '系统',
+  system: '系统'
+}
+
+const SOURCE_CN = {
+  device: '设备监控',
+  device_monitor: '设备监控',
+  equip: '设备监控',
+  equipment: '设备监控',
+  water: '水质监控',
+  water_quality: '水质监控',
+  fcr: '饵料系数监测',
+  feeding: '精准投喂监测',
+  health: '鱼类健康评估',
+  fish_health: '鱼类健康评估',
+  fish: '鱼类监测',
+  growth: '鱼生长监测',
+  mortality: '死亡率监测',
+  experiment: '实验系统',
+  association: '数据关联',
+  app: '移动端上报',
+  mobile: '移动端上报',
+  iot: '物联网传感',
+  sensor: '传感器监测',
+  flavor: '风味优化',
+  inspection: '巡检上报',
+  person: '人员安防',
+  human: '人员安防',
+  access: '门禁安防',
+  security: '人员安防',
+  daping3: '系统总览',
+  overview: '系统总览',
+  threshold: '阈值管理',
+  alert_monitor: 'AI报警监控',
+  biz: '业务监测'
+}
+
+const LEVEL_CN = {
+  urgent: '紧急',
+  danger: '紧急',
+  critical: '紧急',
+  priority: '优先',
+  warning: '优先',
+  high: '优先',
+  medium: '优先',
+  normal: '日常',
+  daily: '日常',
+  low: '日常',
+  info: '日常'
+}
+
+const OVERVIEW_TITLE_CATEGORY_CN = {
+  device: '设备',
+  equip: '设备',
+  equipment: '设备',
   water: '水',
   fish: '鱼',
   person: '人',
   human: '人'
+}
+
+/**
+ * 格式化报警标题展示：将 FCR / SGR 等英文缩写及内部传感器指标码替换为中文名
+ */
+export function formatAlarmTitleForDisplay(raw) {
+  if (raw == null || raw === '') return ''
+  let text = String(raw)
+  // 避免「饵料系数 FCR」重复叠字
+  text = text.replace(/饵料系数\s*FCR\b/gi, '饵料系数')
+  text = text.replace(/\bFCR\s*=/gi, '饵料系数=')
+  text = text.replace(/\bFCR\b/gi, '饵料系数')
+  text = text.replace(/\bSGR\s*=/gi, '特定生长率=')
+  text = text.replace(/\bSGR\b/gi, '特定生长率')
+  text = text.replace(/\bdo_oxygen_\d+\b/gi, '溶解氧')
+  text = text.replace(/\bdo_temp_\d+\b/gi, '水温')
+  text = text.replace(/\bph_ph_\d+\b/gi, 'pH')
+  text = text.replace(/\bntu_ntu_\d+\b/gi, '浊度')
+  text = text.replace(/\borp_orp_\d+\b/gi, '氧化还原电位')
+  return text
+}
+
+/**
+ * 格式化报警正文展示：
+ * 1) 清理 电压=nullV / undefinedV / NaNV 等空遥测字样，改为「--」
+ * 2) 将「来源:xxx」「分类:xxx」「级别:xxx」中的英文编码转为中文名
+ * 3) 将 FCR / SGR / 内部传感器指标码转为中文名
+ */
+export function formatAlarmContentForDisplay(raw) {
+  if (raw == null || raw === '') return ''
+  let text = formatAlarmTitleForDisplay(raw)
+  // 清理缺失的电压/电流/功率等遥测空值，避免出现 电压=nullV / 电压=null V
+  text = text.replace(/电压\s*=\s*(?:null|undefined|NaN)\s*V?/gi, '电压=--')
+  text = text.replace(/电流\s*=\s*(?:null|undefined|NaN)\s*A?/gi, '电流=--')
+  text = text.replace(/功率\s*=\s*(?:null|undefined|NaN)\s*(?:kW|W)?/gi, '功率=--')
+  text = text.replace(/=\s*(?:null|undefined|NaN)\s*(?:V|A|kW)\b/gi, '=--')
+  // 来源 / 分类 / 级别 英文转中文
+  text = text.replace(/来源\s*[:：]\s*([A-Za-z0-9_-]+)/g, function (_, code) {
+    const mapped = SOURCE_CN[String(code).toLowerCase()]
+    return '来源:' + (mapped || code)
+  })
+  text = text.replace(/分类\s*[:：]\s*([A-Za-z0-9_-]+)/g, function (_, code) {
+    const mapped = CATEGORY_CN[String(code).toLowerCase()]
+    return '分类:' + (mapped || code)
+  })
+  text = text.replace(/级别\s*[:：]\s*([A-Za-z0-9_-]+)/g, function (_, code) {
+    const mapped = LEVEL_CN[String(code).toLowerCase()]
+    return '级别:' + (mapped || code)
+  })
+  return text
 }
 
 const OVERVIEW_TO_DETAIL_CATEGORY = {
@@ -60,11 +169,11 @@ function parseSourceTaskCode(row) {
 
 function parsePriority(row) {
   const content = String(row.warnContent || row.message || '')
-  const m = content.match(/级别:(urgent|priority|normal|daily|danger)/i)
+  const m = content.match(/级别\s*[:：]\s*(urgent|priority|normal|daily|danger|紧急|优先|日常)/i)
   if (m) {
     const v = m[1].toLowerCase()
-    if (v === 'urgent' || v === 'danger') return 'urgent'
-    if (v === 'priority') return 'priority'
+    if (v === 'urgent' || v === 'danger' || v === '紧急') return 'urgent'
+    if (v === 'priority' || v === '优先') return 'priority'
     return 'daily'
   }
   if (Number(row.warnType) === 1) return 'urgent'
@@ -193,12 +302,15 @@ export function mapDashboardRow(row, index) {
 
 export function toOverviewAlert(mapped) {
   const cat = DETAIL_TO_OVERVIEW_CATEGORY[mapped.category] || 'equipment'
-  const cn = CATEGORY_CN[mapped.category] || '设备'
+  const cn = OVERVIEW_TITLE_CATEGORY_CN[mapped.category] || '设备'
   const name = mapped.alarm_title || mapped.title || '报警'
+  const rawMessage = mapped.alarm_reason || mapped.message || ''
   return {
     category: cat,
-    title: '【' + cn + '】' + name,
-    message: mapped.alarm_reason || mapped.message || '',
+    detailCategory: mapped.category || 'device',
+    title: '【' + cn + '】' + formatAlarmTitleForDisplay(name),
+    rawTitle: name,
+    message: formatAlarmContentForDisplay(rawMessage),
     suggestion: mapped.ai_advice || mapped.suggestion || '立即检修',
     time: mapped.time || formatRelativeTime(mapped.alarm_time) || '',
     workshop: mapped.workshop || '',
@@ -208,6 +320,7 @@ export function toOverviewAlert(mapped) {
     pondDetailNum: mapped.pool_code || '',
     pondName: mapped.pool_name || '',
     id: mapped.id != null ? mapped.id : mapped.Id,
+    alarm_code: mapped.alarm_code || (mapped.id != null ? 'ZK-' + mapped.id : ''),
     alarm_status: mapped.alarm_status,
     priority: mapped.priority
   }

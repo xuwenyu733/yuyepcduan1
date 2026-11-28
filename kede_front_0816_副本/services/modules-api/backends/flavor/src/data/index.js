@@ -7,7 +7,15 @@ const PMIS_METHODS = new Set(Object.keys(pmisStore))
 function wrap(name) {
   return async (...args) => {
     if (isEnabled() && PMIS_METHODS.has(name)) {
-      return pmisStore[name](...args)
+      try {
+        return await pmisStore[name](...args)
+      } catch (err) {
+        console.warn(`[flavor/pmis] ${name} failed, fallback local:`, (err && err.message) || err)
+        if (typeof local[name] === 'function') {
+          return local[name](...args)
+        }
+        throw err
+      }
     }
     return local[name](...args)
   }

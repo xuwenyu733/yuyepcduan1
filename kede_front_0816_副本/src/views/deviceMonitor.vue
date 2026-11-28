@@ -274,8 +274,8 @@ export default {
     },
     tableDevices() {
       return this.filteredDevices.slice().sort((a, b) => {
-        const r = { fault: 0, running: 1, stopped: 2 };
-        return (r[a.status] || 9) - (r[b.status] || 9);
+        const r = { fault: 0, warn: 1, running: 2, stopped: 3 };
+        return (r[a.status] != null ? r[a.status] : 9) - (r[b.status] != null ? r[b.status] : 9);
       });
     },
     energyTotalMWh() {
@@ -584,12 +584,8 @@ export default {
       // 不在此处强制回填 selectedTypes，否则「全不选」会被立刻撤销
       const hasPie = Object.keys(this.energyByType || {}).some(k => Number(this.energyByType[k]) > 0)
       if (!hasPie) {
-        // 仅超管无部门时用演示环形；有部门但无数据保持空
-        if (isPlatformUnscopedAdmin() && resolveCurrentUserDeptId() == null) {
-          this.energyByType = Object.assign({}, DEFAULT_ENERGY_BY_TYPE)
-        } else {
-          return
-        }
+        // 与系统总览「能耗统计及优化」同口径兜底，确保已授权账号两页设备能耗一致（无权账号已在上方拦截）
+        this.energyByType = Object.assign({}, DEFAULT_ENERGY_BY_TYPE)
       }
       if (forceTrend || !(this.energyTrend || []).length || (this.energyTrend || []).length < 2) {
         this.energyTrend = buildTrend(start, end)
@@ -1148,6 +1144,7 @@ export default {
           }
         })
         ;(this.devices || []).filter(d => d.status === 'fault' && d.thresholdHit).slice(0, 5).forEach(d => {
+          const fmtMetric = (val, unit) => (val != null && val !== '' && Number.isFinite(Number(val))) ? `${val}${unit}` : '--'
           pushAlarmAndCreateTask({
             source: 'device',
             category: 'equip',
@@ -1156,7 +1153,7 @@ export default {
             workshopName: d.workshop || '',
             pondSystemName: d.system || '',
             title: `设备异常 ${d.name}`,
-            content: `电压=${d.voltage}V 电流=${d.current}A 功率=${d.power_kw}kW（阈值管理-设备运行）`,
+            content: `电压=${fmtMetric(d.voltage, 'V')} 电流=${fmtMetric(d.current, 'A')} 功率=${fmtMetric(d.power_kw, 'kW')}（阈值管理-设备运行）`,
             taskTitle: `巡检：设备 ${d.name} 运行异常`,
             level: 'urgent',
             period: 'day'
@@ -1180,7 +1177,7 @@ export default {
       }
     },
     statusText(s) {
-      return { running: '运行', stopped: '停止', fault: '故障' }[s] || s;
+      return { running: '运行', warn: '警告', stopped: '停止', fault: '故障', maintenance: '维护' }[s] || s;
     },
     trendArrow(t) {
       if (t > 0.05) return '↑';
@@ -1736,7 +1733,7 @@ export default {
               <tbody>
               <tr v-for="d in tableDevices" :key="d.id"
                   class="clickable"
-                  :class="{ 'row-active': active_device_id === d.id, 'row-fault': d.status === 'fault' }"
+                  :class="{ 'row-active': active_device_id === d.id, 'row-fault': d.status === 'fault', 'row-warn': d.status === 'warn' }"
                   @click="selectDevice(d.id)">
                 <td>{{ d.id }}</td>
                 <td>{{ d.name }}</td>
@@ -2871,14 +2868,19 @@ export default {
 .device-table tr.clickable { cursor: pointer; }
 .device-table tr.row-active td { background: rgba(54, 184, 255, 0.12); }
 .device-table tr.row-fault td { background: rgba(120, 30, 30, 0.2); }
+.device-table tr.row-warn td { background: rgba(217, 119, 6, 0.14); }
 .status-tag {
-  padding: 1px 6px;
+  display: inline-block;
+  padding: 1px 7px;
   border-radius: 3px;
   font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
-.status-running { background: rgba(13, 104, 55, 0.6); color: #8cf9bc; }
-.status-stopped { background: rgba(80, 70, 20, 0.5); color: #ffdd88; }
-.status-fault { background: rgba(122, 26, 26, 0.7); color: #ff9999; }
+.status-running { background: rgba(13, 104, 55, 0.6); color: #8cf9bc; border: 1px solid rgba(52, 211, 153, 0.35); }
+.status-warn { background: rgba(217, 119, 6, 0.35); color: #ffc55c; border: 1px solid rgba(251, 146, 60, 0.65); font-weight: 600; }
+.status-stopped { background: rgba(71, 85, 105, 0.55); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+.status-fault { background: rgba(122, 26, 26, 0.7); color: #ff9999; border: 1px solid rgba(248, 113, 113, 0.45); font-weight: 600; }
 .val-alert { color: #ff6b6b; font-weight: 600; }
 .trend-up { color: #ff6b6b; }
 .trend-down { color: #36e088; }

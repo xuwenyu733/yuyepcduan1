@@ -951,11 +951,11 @@ export default {
     },
     startWaterPolling() {
       if (this.refreshTimer || this._isDestroyed || document.hidden) return;
-      const ms = this._pollIntervalMs || 5000;
+      const ms = this._pollIntervalMs || 15000;
       this.refreshTimer = setInterval(() => {
         if (this._isDestroyed || document.hidden || this._loadInflight) return;
-        // 前台轮询用 force，保证实时；有互斥不会叠请求
-        this.loadAllData(!USE_WATER_QUALITY_DEMO);
+        // 定时轮询尊重服务端/客户端短缓存，避免高频穿透打爆 modules-api
+        this.loadAllData(false);
       }, ms);
     },
     stopWaterPolling() {

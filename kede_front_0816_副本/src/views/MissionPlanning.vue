@@ -2217,10 +2217,12 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  flex-wrap: nowrap;
+  gap: 8px 12px;
+  flex-wrap: wrap;
   flex-shrink: 0;
   min-height: 48px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .brand {
@@ -2268,12 +2270,16 @@ export default {
 .filter-box {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 6px;
   gap: 0;
   padding: 6px 12px 6px 14px;
   border: 1px solid rgba(70, 130, 190, 0.35);
   border-radius: 8px;
   background: rgba(8, 18, 34, 0.92);
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filter-box .flabel {
@@ -2426,14 +2432,20 @@ export default {
 .hd-meta {
   display: flex;
   align-items: center;
-  gap: 16px;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
 }
 
 .legend {
   display: flex;
   align-items: center;
-  gap: 14px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
   font-size: 12px;
   color: #a8b4c4;
 }
@@ -2455,7 +2467,8 @@ export default {
 .dot.done { background: #00e8a0; color: #00e8a0; }
 .dot.exec { background: #3aa0ff; color: #3aa0ff; }
 .dot.pending { background: #ff9a3c; color: #ff9a3c; }
-.dot.overdue { background: #ff4d6a; color: #ff4d6a; }
+.dot.overdue,
+.dot.delayed { background: #ff4d6a; color: #ff4d6a; }
 .dot.urgent { background: var(--red); color: var(--red); }
 .dot.priority { background: var(--orange); color: var(--orange); }
 .dot.daily { background: var(--green); color: var(--green); }

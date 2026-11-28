@@ -363,9 +363,9 @@ html.is-embedded .section-title {
 }
 
 .el-popover {
-  background: var(--bg-elevated) !important;
-  border-color: var(--border) !important;
-  color: var(--ink) !important;
+  background: var(--bg-elevated, #0f1a26) !important;
+  border-color: var(--border, rgba(255, 255, 255, 0.12)) !important;
+  color: var(--ink, #e8eef8) !important;
 }
 
 .el-tooltip__popper.is-dark {

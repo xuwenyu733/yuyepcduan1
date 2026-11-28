@@ -17,7 +17,7 @@ import {
   SITE_OPTIONS_CHANGED_EVENT
 } from '@/utils/siteOptions'
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope'
-import { clearZkAlarmCache } from '@/utils/zkAlarmShared'
+import { clearZkAlarmCache, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared'
 import PageLoadingMask from '@/components/PageLoadingMask/index'
 import * as echarts from "echarts";
 var API_BASE_URL = getWiiduApiBase();
@@ -188,6 +188,8 @@ export default {
         multi: { value: 3, enabled: true }
       },
       sharedSiteOptions: peekSharedSiteOptions() || { workshops: [], systems: [], ponds: [], workshopOptions: [], systemOptions: [], pondOptions: [] },
+      pendingFocusQuery: null,
+      focusedAlarmKey: '',
     };
   },
 
@@ -348,8 +350,108 @@ export default {
       if (pondCode) query.pondCode = pondCode;
       this.$router.push({ path: '/fish-disease', query: query }).catch(function () {});
     },
+    formatAlarmTitle: function (text) {
+      return formatAlarmTitleForDisplay(this.stripHtml(text));
+    },
+    formatAlarmReason: function (text) {
+      return formatAlarmContentForDisplay(this.stripHtml(text));
+    },
+    alarmDomKey: function (item) {
+      if (!item) return '';
+      if (item.id != null && item.id !== '') return String(item.id);
+      if (item.Id != null && item.Id !== '') return String(item.Id);
+      return String(item.alarmCode || item.alarm_code || item.title || '');
+    },
     applyRouteQuery: function () {
-      // 业务报警列表已移除；路由 query（source/category/pond）仅作跳转上下文保留
+      var q = (this.$route && this.$route.query) || {};
+      var alarmId = q.alarmId != null ? String(q.alarmId).trim() : '';
+      var alarmCode = q.alarmCode != null ? String(q.alarmCode).trim() : '';
+      var title = q.title != null ? String(q.title).trim() : '';
+      var action = q.action != null ? String(q.action).trim() : '';
+      if (!alarmId && !alarmCode && !title) return;
+      this.pendingFocusQuery = {
+        alarmId: alarmId,
+        alarmCode: alarmCode,
+        title: title,
+        category: q.category ? String(q.category).trim() : '',
+        action: action || 'handle'
+      };
+      this.focusPendingAlarm();
+    },
+    focusPendingAlarm: function () {
+      var req = this.pendingFocusQuery;
+      if (!req || !Array.isArray(this.categories) || !this.categories.length) return false;
+      var matchedCat = null;
+      var matchedItem = null;
+      var normalizeTitle = function (s) {
+        return String(s || '').replace(/^【[^】]*】/, '').trim();
+      };
+      for (var i = 0; i < this.categories.length; i++) {
+        var cat = this.categories[i];
+        var list = (cat && cat.alerts) || [];
+        for (var j = 0; j < list.length; j++) {
+          var a = list[j];
+          if (!a) continue;
+          var idMatch = req.alarmId && (String(a.id != null ? a.id : '') === req.alarmId || String(a.Id != null ? a.Id : '') === req.alarmId);
+          var codeMatch = req.alarmCode && (String(a.alarmCode || '') === req.alarmCode || String(a.alarm_code || '') === req.alarmCode);
+          if (idMatch || codeMatch) {
+            matchedCat = cat;
+            matchedItem = a;
+            break;
+          }
+        }
+        if (matchedItem) break;
+      }
+      if (!matchedItem && req.title) {
+        var targetTitle = normalizeTitle(req.title);
+        for (var ci = 0; ci < this.categories.length; ci++) {
+          var c = this.categories[ci];
+          var arr = (c && c.alerts) || [];
+          for (var aj = 0; aj < arr.length; aj++) {
+            var item = arr[aj];
+            if (item && normalizeTitle(item.title || item.alarm_title) === targetTitle) {
+              matchedCat = c;
+              matchedItem = item;
+              break;
+            }
+          }
+          if (matchedItem) break;
+        }
+      }
+      if (!matchedItem || !matchedCat) return false;
+
+      // 确保全局与栏目筛选不会隐藏目标报警
+      this.filterLevel = 'all';
+      this.filterStatus = 'all';
+      if (matchedCat.filters) {
+        this.$set(matchedCat.filters, 'workshop', '全部');
+        this.$set(matchedCat.filters, 'system', '全部');
+        this.$set(matchedCat.filters, 'pool', '全部');
+        this.$set(matchedCat.filters, 'time', '全部');
+      }
+      this.$set(matchedItem, '_open', true);
+      if (req.action === 'handle' && matchedItem.status !== 'done') {
+        this.startEdit(matchedItem);
+      }
+      var domKey = this.alarmDomKey(matchedItem);
+      this.focusedAlarmKey = domKey;
+      this.pendingFocusQuery = null;
+
+      var self = this;
+      this.$nextTick(function () {
+        try {
+          var cards = self.$el && self.$el.querySelectorAll ? self.$el.querySelectorAll('.alert-card[data-alarm-key]') : [];
+          for (var k = 0; k < cards.length; k++) {
+            if (cards[k].getAttribute('data-alarm-key') === domKey) {
+              cards[k].scrollIntoView({ behavior: 'smooth', block: 'center' });
+              var input = cards[k].querySelector('textarea.plan-input');
+              if (input && typeof input.focus === 'function') input.focus();
+              break;
+            }
+          }
+        } catch (ignore) {}
+      });
+      return true;
     },
     goTaskPlan: function () {
       this.toPage(ROUTES.TASK);
@@ -706,6 +808,7 @@ export default {
       this.locations = payload.locations || [];
       this.tasks = payload.tasks || [];
       this.thresholds = payload.thresholds || [];
+      this.focusPendingAlarm();
     },
 
     doRefresh: function () {
@@ -833,6 +936,16 @@ export default {
       return (!start || date >= start) && (!end || date <= end);
     },
 
+    isAlarmVisible: function (item, opts) {
+      if (!item) return false;
+      if (isUserDeptScopeDenied()) return false;
+      if (isAlarmInUserSiteScope(item, opts)) return true;
+      // 后端 zk-device-alarm 已按登录用户 deptId(+子部门) 校验放行的记录，以及从系统总览点选定位的报警，不再被本地站点白名单误杀
+      if (item._raw && item.deptId != null && item.deptId !== '') return true;
+      if (this.focusedAlarmKey && this.alarmDomKey(item) === this.focusedAlarmKey) return true;
+      return false;
+    },
+
     filteredAlerts: function (catKey) {
       var self = this;
       var cat = this.categories.find(function (category) { return category.key === catKey; });
@@ -841,7 +954,7 @@ export default {
       var opts = this.sharedSiteOptions || peekSharedSiteOptions();
       var levelRank = { urgent: 0, priority: 1, daily: 2 };
       return cat.alerts.filter(function (item) {
-        if (!isAlarmInUserSiteScope(item, opts)) return false;
+        if (!self.isAlarmVisible(item, opts)) return false;
         if (self.filterLevel !== 'all' && item.level !== self.filterLevel) return false;
         if (self.filterStatus !== 'all' && item.status !== self.filterStatus) return false;
         if (cat.filters.workshop !== '全部' && !workshopsEqual(item.workshop, cat.filters.workshop)) return false;
@@ -886,7 +999,7 @@ export default {
       var opts = this.sharedSiteOptions || peekSharedSiteOptions()
       if (isUserDeptScopeDenied()) return []
       return this.allAlerts().filter(function (a) {
-        return isAlarmInUserSiteScope(a, opts)
+        return self.isAlarmVisible(a, opts)
       })
     },
 
@@ -1634,13 +1747,14 @@ export default {
             class="alert-card"
             v-for="(item, idx) in filteredAlerts(cat.key)"
             :key="item.id || (cat.key + '-' + idx)"
-            :class="['lv-' + item.level, { expanded: item._open }]"
+            :data-alarm-key="alarmDomKey(item)"
+            :class="['lv-' + item.level, { expanded: item._open, focused: focusedAlarmKey && focusedAlarmKey === alarmDomKey(item) }]"
           >
             <div class="alert-hd" @click="toggleAlert(item)">
               <div class="alert-ico" v-html="alertIcon(item.level)"></div>
               <div class="alert-body">
                 <div class="alert-name-row">
-                  <span class="alert-name">{{ item.title }}</span>
+                  <span class="alert-name">{{ formatAlarmTitle(item.title) }}</span>
                   <span class="tag" :class="'tag-' + item.level">{{ levelText(item.level) }}</span>
                   <span class="tag tag-status" :class="statusTagClass(item.status)">{{ statusText(item.status) }}</span>
                 </div>
@@ -1656,7 +1770,7 @@ export default {
             <div class="alert-panel" v-if="item._open" @click.stop>
               <div class="info-box">
                 <span class="box-label">报警原因</span>
-                <div class="box-text">{{ stripHtml(item.reason || item.detail) }}</div>
+                <div class="box-text">{{ formatAlarmReason(item.reason || item.detail) }}</div>
               </div>
               <div class="info-box ai-box">
               <span class="box-label">
@@ -1801,7 +1915,7 @@ export default {
             <div class="period-row" v-for="(row, ri) in selectedPeriod.alerts" :key="ri">
               <svg class="p-cat-ico" viewBox="0 0 24 24" :style="{ fill: row.color }" v-html="row.icon"></svg>
               <span class="p-cat" :style="{ color: row.color }">{{ row.catName }}</span>
-              <span class="p-title">{{ row.title }}</span>
+              <span class="p-title">{{ formatAlarmTitle(row.title) }}</span>
               <span class="p-meta">{{ row.location }} 负责人: {{ row.owner }}</span>
               <span class="p-tag" :class="statusTagClass(row.status)">{{ statusText(row.status) }}</span>
               <span class="p-time">{{ row.time }}</span>
@@ -3611,6 +3725,11 @@ textarea { -webkit-overflow-scrolling: touch; }
   .bottom-row {
     flex: 0.9 1 0;
   }
+}
+
+.alert-card.focused {
+  border-color: rgba(0, 229, 255, 0.85) !important;
+  box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.25), 0 0 18px rgba(0, 229, 255, 0.2);
 }
 
 </style>

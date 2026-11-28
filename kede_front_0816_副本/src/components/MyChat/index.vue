@@ -3071,7 +3071,8 @@ export default {
   font-weight: 500;
 }
 
-.chatBtn:hover .ai-assistant-text {
+.chatBtn:hover .ai-assistant-text,
+.chatBtn:focus-visible .ai-assistant-text {
   opacity: 1;
   visibility: visible;
   transform: translateY(50%) translateX(-5px);

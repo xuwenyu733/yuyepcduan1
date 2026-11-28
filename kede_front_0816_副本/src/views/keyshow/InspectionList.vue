@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container">
+  <div class="app-container inspection-list-page">
     <div class="list-filter-panel">
       <!-- 搜索工作栏 -->
       <el-form :model="queryParams" ref="queryForm" size="small" :inline="true" v-show="showSearch" label-width="88px">
@@ -11,17 +11,17 @@
         </el-form-item>
         <el-form-item label="车间" prop="filterWorkshop">
           <el-select v-model="filterWorkshop" placeholder="全部车间" clearable filterable @change="applyClientFilter">
-            <el-option v-for="w in workshopOptions" :key="w" :label="w" :value="w" />
+            <el-option v-for="(w, idx) in workshopOptions" :key="w + '__' + idx" :label="w" :value="w" />
           </el-select>
         </el-form-item>
         <el-form-item label="系统" prop="filterSystem">
           <el-select v-model="filterSystem" placeholder="全部系统" clearable filterable @change="applyClientFilter">
-            <el-option v-for="s in systemOptions" :key="s" :label="s" :value="s" />
+            <el-option v-for="(s, idx) in systemOptions" :key="s + '__' + idx" :label="s" :value="s" />
           </el-select>
         </el-form-item>
         <el-form-item label="池号" prop="filterPond">
           <el-select v-model="filterPond" placeholder="全部池号" clearable filterable @change="applyClientFilter">
-            <el-option v-for="p in pondOptions" :key="p" :label="p" :value="p" />
+            <el-option v-for="(p, idx) in pondOptions" :key="p + '__' + idx" :label="p" :value="p" />
           </el-select>
         </el-form-item>
         <el-form-item label="任务" prop="taskId">
@@ -50,14 +50,14 @@
     </div>
 
     <el-row :gutter="12" class="mb8 stat-row">
-      <el-col :span="6"><el-card shadow="hover" class="stat-card stat-card--blue"><div class="stat-label">总记录</div><div class="stat-value">{{ displayList.length }}</div></el-card></el-col>
+      <el-col :span="6"><el-card shadow="hover" class="stat-card stat-card--blue"><div class="stat-label">总记录<span v-if="dataSourceMode === 'schedulingConfig'" style="font-size:11px;opacity:.85;margin-left:6px;">(巡检配置)</span></div><div class="stat-value">{{ totalRecordCount }}</div></el-card></el-col>
       <el-col :span="6"><el-card shadow="hover" class="stat-card stat-card--green"><div class="stat-label">车间筛选</div><div class="stat-value">{{ filterWorkshop || '全部' }}</div></el-card></el-col>
       <el-col :span="6"><el-card shadow="hover" class="stat-card stat-card--orange"><div class="stat-label">系统筛选</div><div class="stat-value">{{ filterSystem || '全部' }}</div></el-card></el-col>
       <el-col :span="6"><el-card shadow="hover" class="stat-card stat-card--purple"><div class="stat-label">池号筛选</div><div class="stat-value">{{ filterPond || '全部' }}</div></el-card></el-col>
     </el-row>
 
     <!-- 列表 -->
-    <el-table v-loading="loading" :data="displayList">
+    <el-table v-loading="loading" :data="displayList" class="inspection-main-table">
       <!-- <el-table-column label="编号" align="center" prop="id" /> -->
       <!-- <el-table-column label="任务id" align="center" prop="taskId" /> -->
       <el-table-column label="巡检时间" align="center" prop="createTime" width="180">
@@ -65,7 +65,15 @@
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="检测名称" align="center" prop="checkName" />
+      <el-table-column label="检测名称" align="center" prop="checkName" width="220">
+        <template v-slot="scope">
+          <div>{{ scope.row.checkName }}</div>
+          <div v-if="scope.row.workshopName || scope.row.pondSystemName || scope.row.pondName" class="inspection-site-meta">
+            {{ [scope.row.workshopName, scope.row.pondSystemName, scope.row.pondName].filter(Boolean).join(' / ') }}
+          </div>
+          <el-tag v-if="scope.row._fromConfig" size="mini" type="info" style="margin-top:4px;">巡检配置项</el-tag>
+        </template>
+      </el-table-column>
       <!-- <el-table-column label="检测类型" align="center" prop="checkType" /> -->
       <el-table-column label="检测内容" align="center" min-width="500">
         <template v-slot="scope">
@@ -195,6 +203,7 @@
 
 <script>
 import { createTaskDetail, updateTaskDetail, deleteTaskDetail, getTaskDetail, getTaskDetailPage, exportTaskDetailExcel } from "@/api/fish/taskDetail";
+import { getZkSchedulingTypePage } from "@/api/fish/zkSchedulingType";
 import Editor from '@/components/Editor';
 import FileBusUpload from "@/components/FileUpload";
 import { getUUID } from "@/utils";
@@ -223,6 +232,7 @@ export default {
       // 任务明细列表
       list: [],
       rawList: [],
+      dataSourceMode: 'taskDetail',
       filterWorkshop: '',
       filterSystem: '',
       filterPond: '',
@@ -269,15 +279,27 @@ export default {
     pondOptions() {
       return pickPondOptionLabels(this.siteOptions, this.filterWorkshop, this.filterSystem)
     },
+    hasSiteFilter() {
+      return Boolean(this.filterWorkshop || this.filterSystem || this.filterPond)
+    },
+    totalRecordCount() {
+      return this.hasSiteFilter ? this.displayList.length : (this.total || this.displayList.length)
+    },
     displayList() {
+      if (!this.hasSiteFilter) {
+        return this.list
+      }
       return this.list.filter(row => {
         const loc = this.extractLocation(row)
         return rowMatchesSiteFilters(
           {
+            workshopId: row.workshopId,
             workshopName: loc.workshop,
+            pondSystemId: row.pondSystemId,
             pondSystemName: loc.system,
+            pondId: row.pondId,
             pondDetailNum: loc.pond,
-            pondName: loc.pond
+            pondName: loc.pondName || loc.pond
           },
           {
             workshop: this.filterWorkshop,
@@ -303,32 +325,41 @@ export default {
       }
     },
     extractLocation(row) {
-      const loc = { workshop: '', system: '', pond: '' }
-      if (!row || !row.checkContent) return loc
-      if (typeof row.checkContent === 'string') {
+      const loc = {
+        workshop: (row && row.workshopName) || '',
+        system: (row && (row.pondSystemName || row.pondNum)) || '',
+        pond: (row && (row.pondDetailNum || row.pondName)) || '',
+        pondName: (row && row.pondName) || ''
+      }
+      if (!row) return loc
+      if ((!loc.workshop || !loc.system || !loc.pond) && typeof row.checkContent === 'string') {
         try {
           const data = JSON.parse(row.checkContent)
           Object.values(data || {}).forEach(block => {
             if (block && typeof block === 'object') {
-              if (block.workshopName) loc.workshop = block.workshopName
-              if (block.pondSystemName) loc.system = block.pondSystemName
-              if (block.pondDetailNum) loc.pond = block.pondDetailNum
-              else if (block.pondName) loc.pond = block.pondName
+              if (!loc.workshop && block.workshopName) loc.workshop = block.workshopName
+              if (!loc.system && block.pondSystemName) loc.system = block.pondSystemName
+              if (!loc.pond && block.pondDetailNum) loc.pond = block.pondDetailNum
+              else if (!loc.pond && block.pondName) loc.pond = block.pondName
             }
           })
         } catch (e) {
           const text = row.checkContent
-          if (this.filterWorkshop && text.indexOf(this.filterWorkshop) >= 0) loc.workshop = this.filterWorkshop
-          if (this.filterSystem && text.indexOf(this.filterSystem) >= 0) loc.system = this.filterSystem
-          if (this.filterPond && text.indexOf(this.filterPond) >= 0) loc.pond = this.filterPond
+          if (!loc.workshop && this.filterWorkshop && text.indexOf(this.filterWorkshop) >= 0) loc.workshop = this.filterWorkshop
+          if (!loc.system && this.filterSystem && text.indexOf(this.filterSystem) >= 0) loc.system = this.filterSystem
+          if (!loc.pond && this.filterPond && text.indexOf(this.filterPond) >= 0) loc.pond = this.filterPond
         }
       }
       if (!loc.workshop || !loc.system || !loc.pond) {
-        const pond = this.pondList.find(p => String(p.id) === String(row.taskId))
+        const pond = this.pondList.find(p =>
+          (row.pondId != null && String(p.id) === String(row.pondId)) ||
+          (row.pondDetailNum && String(p.pondDetailNum) === String(row.pondDetailNum))
+        )
         if (pond) {
           if (!loc.workshop) loc.workshop = pond.workshopName || ''
           if (!loc.system) loc.system = pond.pondSystemName || ''
           if (!loc.pond) loc.pond = pond.pondDetailNum || pond.pondName || ''
+          if (!loc.pondName) loc.pondName = pond.pondName || ''
         }
       }
       return loc
@@ -450,6 +481,9 @@ export default {
               key_value.push(key_value_temp);
           }
         })
+        if (!key_value.length) {
+          key_value.push({ key_en: currKey, key_ch: "检查项", key_value: "已配置（待巡检填报）" });
+        }
         item.key_value = JSON.parse(JSON.stringify(key_value));
       })
       // console.log(`============>res:${JSON.stringify(res)}`);
@@ -467,11 +501,12 @@ export default {
       return taskJsonDict.DICT_TYPE[key] || key;
     },
 
-    /** 判断是否为JSON字符串 */
+    /** 判断是否为JSON对象/数组字符串 */
     isJson(str) {
+      if (typeof str !== 'string' || !str.trim()) return false;
       try {
-        JSON.parse(str);
-        return true;
+        const parsed = JSON.parse(str);
+        return parsed !== null && typeof parsed === 'object';
       } catch (e) {
         return false;
       }
@@ -565,16 +600,53 @@ export default {
       return [];
     },
 
-    /** 查询列表 */
-    getList() {
+    /** 查询列表（巡检明细为空或异常时自动回退读取「巡检配置」数据） */
+    async getList() {
       this.loading = true;
-      // 执行查询
-      getTaskDetailPage(this.queryParams).then(response => {
-        this.rawList = response.data.list || [];
-        this.list = this.rawList;
-        this.total = response.data.total;
+      try {
+        const response = await getTaskDetailPage(this.queryParams);
+        const rows = (response && response.data && response.data.list) || [];
+        const total = Number((response && response.data && response.data.total) || 0);
+        if (rows.length > 0 || total > 0 || this.queryParams.taskId) {
+          this.dataSourceMode = 'taskDetail';
+          this.rawList = rows;
+          this.list = rows;
+          this.total = total;
+          return;
+        }
+        await this.loadFallbackFromSchedulingConfig();
+      } catch (e) {
+        console.warn('[InspectionList] getTaskDetailPage failed, trying schedulingConfig fallback:', e && e.message);
+        await this.loadFallbackFromSchedulingConfig();
+      } finally {
         this.loading = false;
-      });
+      }
+    },
+    async loadFallbackFromSchedulingConfig() {
+      try {
+        const cfgParams = {
+          pageNo: this.queryParams.pageNo,
+          pageSize: this.queryParams.pageSize,
+          checkName: this.queryParams.checkName,
+          checkType: this.queryParams.checkType,
+          createTime: this.queryParams.createTime
+        };
+        const cfgRes = await getZkSchedulingTypePage(cfgParams);
+        const cfgRows = ((cfgRes && cfgRes.data && cfgRes.data.list) || []).map(item => ({
+          ...item,
+          _fromConfig: true
+        }));
+        const cfgTotal = Number((cfgRes && cfgRes.data && cfgRes.data.total) || cfgRows.length);
+        this.dataSourceMode = 'schedulingConfig';
+        this.rawList = cfgRows;
+        this.list = cfgRows;
+        this.total = cfgTotal;
+      } catch (err) {
+        console.warn('[InspectionList] schedulingConfig fallback failed:', err && err.message);
+        this.rawList = [];
+        this.list = [];
+        this.total = 0;
+      }
     },
     /** 取消按钮 */
     cancel() {
@@ -747,5 +819,13 @@ export default {
 }
 .json-value {
   color: #606266;
+}
+.inspection-site-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #9bb4d0;
+}
+.inspection-list-page >>> .inspection-main-table > .el-table__body-wrapper > table > tbody > tr > td {
+  vertical-align: top;
 }
 </style>

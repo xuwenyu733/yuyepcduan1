@@ -339,8 +339,8 @@
                       <tr v-for="(item, i) in waterQualityRows" :key="i">
                         <td>{{ item.name }}</td>
                         <td>
-                          <span class="val text-cyan">{{ item.value }}</span>
-                          <span class="unit text-slate" v-if="item.unit">{{ item.unit }}</span>
+                          <span class="val text-cyan">{{ item.value != null && item.value !== '' ? item.value : '--' }}</span>
+                          <span class="unit text-slate" v-if="item.unit && item.value != null && item.value !== ''">{{ item.unit }}</span>
                         </td>
                         <td class="text-slate">{{ item.thresholdRange }}</td>
                         <td>
@@ -388,14 +388,14 @@
                 <div class="status-scroll scroll-y">
                   <div class="status-scroll-inner">
                     <div v-for="(item, i) in scopedEquipmentStatus" :key="i"
-                      :class="['status-box', item.status === 'running' ? 'border-green' : (item.status === 'fault' ? 'border-red' : 'border-yellow')]">
+                      :class="['status-box', item.status === 'running' ? 'border-green' : (item.status === 'fault' ? 'border-red' : (item.status === 'warn' ? 'border-amber' : 'border-yellow'))]">
                       <div class="box-header">
-                        <p class="name">{{ item.name }}</p>
-                        <span :class="['tag', item.status === 'running' ? 'tag-green' : (item.status === 'fault' ? 'tag-red' : 'tag-yellow')]">
+                        <p class="name" :title="item.name">{{ item.name }}</p>
+                        <span :class="['tag', item.status === 'running' ? 'tag-green' : (item.status === 'fault' ? 'tag-red' : (item.status === 'warn' ? 'tag-amber' : 'tag-yellow'))]">
                           {{ deviceStatusLabel(item.status) }}
                         </span>
                       </div>
-                      <p class="workshop">{{ item.workshop }}</p>
+                      <p class="workshop" :title="item.workshop">{{ item.workshop }}</p>
                       <div class="params">
                         <div class="param"><svg class="icon text-yellow" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -597,7 +597,14 @@
                 </button>
               </div>
               <div class="alert-list scroll-y">
-                <div v-for="(alert, index) in filteredAlerts" :key="index" class="alert-item bg-red-dim border-red">
+                <div
+                  v-for="(alert, index) in filteredAlerts"
+                  :key="alert.id != null ? alert.id : index"
+                  class="alert-item bg-red-dim border-red"
+                  role="button"
+                  title="点击前往 AI 报警监控处理该报警"
+                  @click.stop="openOverviewAlert(alert)"
+                >
                   <div class="item-header">
                     <svg class="icon text-red" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                       stroke-linecap="round" stroke-linejoin="round">
@@ -609,10 +616,10 @@
                       <path v-else-if="alert.category === 'human'" d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
                       <circle v-if="alert.category === 'human'" cx="9" cy="7" r="4" />
                     </svg>
-                    <p class="title text-red">{{ alert.title }}</p>
+                    <p class="title text-red">{{ formatAlertTitle(alert.title) }}</p>
                   </div>
                   <div class="item-body">
-                    <p class="msg">{{ alert.message }}</p>
+                    <p class="msg">{{ formatAlertMessage(alert.message) }}</p>
                     <p class="sug text-red-light">{{ alert.suggestion }}</p>
                   </div>
                 </div>
@@ -661,8 +668,9 @@ import { prefetchDigitalTwin } from '@/utils/digitalTwin';
 import { fetchMissionPlanOpenTasks, fetchMissionPlanTodayTimelineEvents, buildDashboardTaskBoard, syncOpenSystemAlarmsToMission, syncModuleAiAlarmsToMission } from '@/utils/alarmTaskBridge';
 import { readDashboardSnapshot, writeDashboardSnapshot } from '@/utils/dashboardCache';
 import { fetchOverviewMonitor } from '@/utils/dashboardLiveBridge';
-import { loadOverviewAlerts } from '@/utils/zkAlarmShared';
+import { loadOverviewAlerts, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared';
 import { deviceStatusLabel, TYPE_LEGEND, DEFAULT_ENERGY_BY_TYPE } from '@/utils/deviceDemoData';
+import { getThresholdModule, resolveDeviceMetrics } from '@/utils/thresholdConfig';
 import { loadSharedSiteOptions, peekSharedSiteOptions, pickWorkshopOptionItems, pickSystemOptionItems, isAlarmInUserSiteScope, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope';
 import { normalizeLakeName, formatWorkshop, formatSystem } from '@/utils/siteNaming';
@@ -711,7 +719,7 @@ export default {
       waterQualityLoading: false,
       alertFilter: 'all',
       waterQualityTimeRange: '24h',
-      waterQualityPoolName: '',
+      waterQualityPoolName: '全厂',
       waterDemoHistory: [],
       searchWorkshop: '',
       searchSystem: '',
@@ -810,7 +818,12 @@ export default {
     },
     scopedEquipmentStatus() {
       // 设备列表接口已带 deptId；无车间标注的本部门设备放行，鱼池编码不做硬匹配
-      return (this.allEquipmentStatus || []).filter((d) => isAlarmInUserSiteScope(d, this.sharedSiteOptions));
+      // 异常状态置前展示（故障 → 警告 → 停止/维护 → 运行），便于首屏一眼发现非正常运行设备
+      const order = { fault: 0, warn: 1, stopped: 2, maintenance: 3, running: 4 };
+      return (this.allEquipmentStatus || [])
+        .filter((d) => isAlarmInUserSiteScope(d, this.sharedSiteOptions))
+        .slice()
+        .sort((a, b) => (order[a.status] != null ? order[a.status] : 9) - (order[b.status] != null ? order[b.status] : 9));
     },
     /** 水质实时数据行（含动态阈值和状态）
      * 注意：waterRealtime 是「水温/pH/溶氧」等指标行，不是鱼池行；
@@ -838,6 +851,7 @@ export default {
       );
     },
     waterQualityPoolDisplay() {
+      if (!this.waterQualityPoolName || this.waterQualityPoolName === '全厂') return '全厂';
       return normalizeLakeName(this.waterQualityPoolName) || this.waterQualityPoolName;
     },
     /** 事件轴：默认 6–21；存在更早/更晚节点时两端扩展 */
@@ -924,8 +938,8 @@ export default {
     }
     this.loadAllDashboardData();
     this._dashTimer = setInterval(() => {
-      if (!this._isDestroyed) this.loadAllDashboardData();
-    }, 5000);
+      if (!this._isDestroyed && !document.hidden) this.loadAllDashboardData();
+    }, 30000);
     window.addEventListener('resize', this.handleResize);
     setTimeout(() => this.handleResize(), 350);
     // 进入总览即预取 3D 静态资源，缩短进入原有数字孪生页后的打开延迟
@@ -1054,7 +1068,7 @@ export default {
       if (snap.medicationRecords) this.medicationRecords = snap.medicationRecords;
       if (snap.taskBoard) this.taskBoard = snap.taskBoard;
       if (snap.waterQualityRealtime) this.waterQualityRealtime = snap.waterQualityRealtime;
-      if (snap.waterQualityPoolName) this.waterQualityPoolName = snap.waterQualityPoolName;
+      this.waterQualityPoolName = '全厂';
       if (snap.energyData) this.energyData = snap.energyData;
       if (snap.growthCurveData) this.growthCurveData = snap.growthCurveData;
       if (snap.totalEnergyCost != null) this.totalEnergyCost = snap.totalEnergyCost;
@@ -1079,7 +1093,7 @@ export default {
     async loadAllDashboardData(force = false) {
       const now = Date.now();
       if (!force && this._dashLoading) return;
-      if (!force && this._lastDashLoad && now - this._lastDashLoad < 5000) return;
+      if (!force && this._lastDashLoad && now - this._lastDashLoad < 30000) return;
       // force 时打断节流：允许覆盖进行中的旧请求结果
       this._dashLoadToken = (this._dashLoadToken || 0) + 1;
       const token = this._dashLoadToken;
@@ -1130,7 +1144,7 @@ export default {
       this.waterQuality7d = [];
       this.waterQuality30d = [];
       this.waterTrendRangeData = null;
-      this.waterQualityPoolName = '';
+      this.waterQualityPoolName = '全厂';
       this.waterQualityLoading = true;
       this.allEquipmentStatus = [];
       this.equipmentFailureData = [];
@@ -1211,6 +1225,26 @@ export default {
       }
     },
     /* ===== 3. AI报警监控（与详情页同源：zk_device_alarm） ===== */
+    formatAlertTitle(title) {
+      return formatAlarmTitleForDisplay(title);
+    },
+    formatAlertMessage(msg) {
+      return formatAlarmContentForDisplay(msg);
+    },
+    openOverviewAlert(alert) {
+      if (!alert) {
+        this.toPage('/alert_monitor');
+        return;
+      }
+      const query = { action: 'handle' };
+      if (alert.id != null && alert.id !== '') query.alarmId = String(alert.id);
+      if (alert.alarm_code) query.alarmCode = String(alert.alarm_code);
+      const rawTitle = alert.rawTitle || String(alert.title || '').replace(/^【[^】]*】/, '').trim();
+      if (rawTitle) query.title = rawTitle;
+      const cat = alert.detailCategory || alert.category;
+      if (cat) query.category = String(cat);
+      this.$router.push({ path: '/alert_monitor', query }).catch(() => {});
+    },
     async loadDashboardAlerts() {
       try {
         const { alerts } = await loadOverviewAlerts();
@@ -1230,24 +1264,48 @@ export default {
         this.markDegraded('AI报警');
       }
     },
-    /* ===== 4. 设备运行状态（zk_device） ===== */
+    /* ===== 4. 设备运行状态（zk_device + 阈值管理-设备运行状态联动，与设备监控页一致） ===== */
     async loadDeviceStatus(force = false) {
       try {
-        const mon = await fetchOverviewMonitor(!!force);
+        const [mon, deviceMod] = await Promise.all([
+          fetchOverviewMonitor(!!force),
+          getThresholdModule('device', !!force).catch(() => null)
+        ]);
         const devices = (mon && mon.devices) || [];
-        this.allEquipmentStatus = devices.map((d) => ({
-          name: d.name,
-          status: d.status,
-          workshop: d.workshop,
-          system: d.system || d.pondSystemName || '',
-          pondName: d.pondName || '',
-          pondDetailNum: d.pondDetailNum || '',
-          voltage: d.voltage,
-          current: d.current,
-          frequency: d.frequency,
-          currValue: d.currValue,
-          unit: d.unit
-        }));
+        const metrics = deviceMod ? resolveDeviceMetrics(deviceMod) : [];
+        const voltageRule = metrics.find(m => m.id === 'voltage');
+        const currentRule = metrics.find(m => m.id === 'current');
+        const hasTelemetry = (v) => {
+          if (v == null || v === '') return false;
+          const n = Number(v);
+          return Number.isFinite(n) && n !== 0;
+        };
+        this.allEquipmentStatus = devices.map((d) => {
+          let status = d.status || 'stopped';
+          if (voltageRule && hasTelemetry(d.voltage)) {
+            const v = Number(d.voltage);
+            if (v < voltageRule.criticalLow || v > voltageRule.criticalHigh) status = 'fault';
+            else if (status === 'running' && (v < voltageRule.warnLow || v > voltageRule.warnHigh)) status = 'warn';
+          }
+          if (currentRule && hasTelemetry(d.current)) {
+            const c = Number(d.current);
+            if (c < currentRule.criticalLow || c > currentRule.criticalHigh) status = 'fault';
+            else if (status === 'running' && (c < currentRule.warnLow || c > currentRule.warnHigh)) status = 'warn';
+          }
+          return {
+            name: d.name,
+            status,
+            workshop: d.workshop,
+            system: d.system || d.pondSystemName || '',
+            pondName: d.pondName || '',
+            pondDetailNum: d.pondDetailNum || '',
+            voltage: d.voltage,
+            current: d.current,
+            frequency: d.frequency,
+            currValue: d.currValue,
+            unit: d.unit
+          };
+        });
         this.dataLoaded.devices = true;
       } catch (e) {
         console.warn('[总览] 设备数据加载失败', e.message || e);
@@ -1383,6 +1441,7 @@ export default {
         const hasValue = rows.some(w => w && w.value != null && !Number.isNaN(Number(w.value)));
         if (hasValue) {
           this.waterQualityRealtime = rows;
+          this.waterQualityPoolName = '全厂';
           this.waterQuality24h = (mon.waterTrend && mon.waterTrend.length)
             ? mon.waterTrend
             : this.buildSyntheticWaterTrend(rows, 24);

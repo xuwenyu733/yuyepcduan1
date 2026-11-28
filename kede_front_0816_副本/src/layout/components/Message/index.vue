@@ -252,9 +252,35 @@ export default {
   top: 10px;
 }
 
-/* 弹层挂到 body，需非 scoped；暗色主题下把字色提亮 */
-.notify-message-popper {
-  color: #e8eef8;
+/* 弹层挂到 body，需非 scoped；暗色主题下固定不透明底色，避免被其他模块未定义 CSS 变量盖成透明 */
+.el-popover.notify-message-popper {
+  background: #0f1a26 !important;
+  background-color: #0f1a26 !important;
+  border: 1px solid rgba(94, 200, 255, 0.28) !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.68) !important;
+  color: #e8eef8 !important;
+  padding: 14px 16px !important;
+  border-radius: 8px !important;
+  z-index: 3000 !important;
+}
+.el-popover.notify-message-popper[x-placement^="bottom"] .popper__arrow {
+  border-bottom-color: rgba(94, 200, 255, 0.28) !important;
+}
+.el-popover.notify-message-popper[x-placement^="bottom"] .popper__arrow::after {
+  border-bottom-color: #0f1a26 !important;
+}
+.el-popover.notify-message-popper[x-placement^="top"] .popper__arrow {
+  border-top-color: rgba(94, 200, 255, 0.28) !important;
+}
+.el-popover.notify-message-popper[x-placement^="top"] .popper__arrow::after {
+  border-top-color: #0f1a26 !important;
+}
+.notify-message-popper .notify-panel {
+  background-color: #0f1a26;
+}
+.notify-message-popper .notify-panel__head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 .notify-message-popper .notify-panel__title {
   color: #f5f8ff;
@@ -263,14 +289,42 @@ export default {
   color: #b8c4d8;
   opacity: 1;
 }
+.notify-message-popper .notify-tabs .el-tabs__header {
+  margin: 4px 0 10px;
+  background: transparent;
+}
+.notify-message-popper .notify-tabs .el-tabs__nav-wrap::after {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+}
 .notify-message-popper .notify-tabs .el-tabs__item {
-  color: #c5d0e2;
+  color: #c5d0e2 !important;
 }
 .notify-message-popper .notify-tabs .el-tabs__item:hover {
-  color: #eef3fb;
+  color: #eef3fb !important;
 }
 .notify-message-popper .notify-tabs .el-tabs__item.is-active {
-  color: #ffffff;
+  color: #5ec8ff !important;
+  font-weight: 600;
+}
+.notify-message-popper .notify-tabs .el-tabs__active-bar {
+  background-color: #5ec8ff !important;
+}
+.notify-message-popper .el-table {
+  background-color: #132131 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+}
+.notify-message-popper .el-table::before {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+.notify-message-popper .el-table tr,
+.notify-message-popper .el-table th,
+.notify-message-popper .el-table td {
+  background-color: #132131 !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+.notify-message-popper .el-table th {
+  background-color: #182a3f !important;
 }
 .notify-message-popper .el-table,
 .notify-message-popper .el-table th,
@@ -283,13 +337,21 @@ export default {
   font-weight: 600;
 }
 .notify-message-popper .el-table--enable-row-hover .el-table__body tr:hover > td {
+  background-color: #1c3149 !important;
   color: #ffffff;
+}
+.notify-message-popper .el-table__empty-block {
+  background-color: #132131 !important;
 }
 .notify-message-popper .notify-panel__foot .el-button--text {
-  color: #dce5f4;
+  color: #9ed4ff !important;
+  background-color: transparent !important;
+  border-color: rgba(94, 200, 255, 0.3) !important;
+  padding: 5px 10px;
 }
 .notify-message-popper .notify-panel__foot .el-button--text:hover {
-  color: #ffffff;
+  color: #ffffff !important;
+  background-color: rgba(94, 200, 255, 0.14) !important;
 }
 .notify-message-popper .el-table__empty-text {
   color: #aeb9cc;

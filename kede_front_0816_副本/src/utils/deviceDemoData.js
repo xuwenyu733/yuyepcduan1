@@ -73,7 +73,7 @@ export function getOverviewFaultMonth() {
 }
 
 export function deviceStatusLabel(status) {
-  return { running: '运行', stopped: '停止', fault: '故障' }[status] || status
+  return { running: '运行', warn: '警告', stopped: '停止', fault: '故障', maintenance: '维护' }[status] || status
 }
 
 /** @deprecated */

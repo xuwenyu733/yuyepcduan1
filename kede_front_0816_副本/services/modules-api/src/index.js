@@ -6,6 +6,7 @@ const cors = require('cors')
 
 // 必须在 createApp / 路由注册之前：捕获 async 路由 reject，避免进程崩溃
 require('./express-async')
+const { getTransportStats } = require('./pmisTransport')
 
 // 轻量加载 .env（无强制 dotenv 依赖）
 ;(function loadEnv() {
@@ -64,7 +65,8 @@ app.get('/api/health', (req, res) => {
         threshold: '/api/threshold',
         experiment: '/api/experiment',
         fishWs: '/ws/chat'
-      }
+      },
+      transport: getTransportStats()
     }
   })
 })
@@ -104,6 +106,10 @@ async function runBootstrap(name, fn) {
 async function start() {
   // 先 listen，再异步 bootstrap：避免 PMIS 慢/挂导致 3020 起不来、整条 IoT 实时链路失效
   const server = http.createServer(app)
+  // 调优 HTTP keep-alive 超时，减少代理/并发连接复用时的 ECONNRESET
+  server.keepAliveTimeout = 65000
+  server.headersTimeout = 66000
+  server.requestTimeout = 35000
   attachChatWebSocket(server)
 
   await new Promise((resolve, reject) => {
