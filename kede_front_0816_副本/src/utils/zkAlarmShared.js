@@ -427,7 +427,28 @@ export async function loadZkDeviceAlarms(force) {
       if (!k) return
       if (!byKey[k] || (a._raw && !byKey[k]._raw)) byKey[k] = a
     })
-    const alarms = Object.keys(byKey).map(function (k) { return byKey[k] })
+    // 按归一化（标题 + 正文）二次去重，避免分页与无 id 大屏行或历史跨部门同内容告警重复展示
+    const byContent = {}
+    const orderedKeys = []
+    Object.keys(byKey).forEach(function (k) {
+      const a = byKey[k]
+      const normTitle = formatAlarmTitleForDisplay(a.alarm_title || a.title || '').trim()
+      const normMsg = formatAlarmContentForDisplay(a.alarm_reason || a.message || '').trim()
+      const ck = (normTitle || normMsg) ? (normTitle + '||' + normMsg) : ('id:' + k)
+      const prev = byContent[ck]
+      if (!prev) {
+        byContent[ck] = a
+        orderedKeys.push(ck)
+      } else {
+        const preferNew =
+          (a._raw && !prev._raw) ||
+          (!!a.id && !prev.id) ||
+          (a.alarm_status === 'completed' && prev.alarm_status !== 'completed') ||
+          (Number(a.id || 0) > Number(prev.id || 0) && prev.alarm_status !== 'completed')
+        if (preferNew) byContent[ck] = a
+      }
+    })
+    const alarms = orderedKeys.map(function (ck) { return byContent[ck] })
     const result = { alarms, errors }
     _alarmCache = result
     _alarmAt = Date.now()

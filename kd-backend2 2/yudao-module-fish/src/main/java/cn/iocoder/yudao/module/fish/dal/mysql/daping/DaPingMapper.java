@@ -383,12 +383,14 @@ public interface DaPingMapper {
             ") t ORDER BY value DESC")
     List<DaPingMonitorRowVO.EnergyRow> selectEnergyFromMeterReading();
 
-    /** 电度按日趋势（近 30 天） */
+    /** 电度按日趋势（以最新读数时间为锚的近 30 天，与水质趋势口径一致） */
     @Select("SELECT DATE_FORMAT(reading_time, '%m-%d') AS timeBucket, " +
             "  COALESCE(NULLIF(TRIM(device_type), ''), '未分类') AS deviceType, " +
             "  ROUND(SUM(IFNULL(delta_kwh, 0)), 2) AS value " +
             "FROM zk_energy_meter_reading WHERE deleted = 0 " +
-            "  AND reading_time >= DATE_SUB(NOW(), INTERVAL 30 DAY) " +
+            "  AND reading_time >= DATE_SUB((" +
+            "    SELECT MAX(reading_time) FROM zk_energy_meter_reading WHERE deleted = 0" +
+            "  ), INTERVAL 30 DAY) " +
             "GROUP BY DATE_FORMAT(reading_time, '%m-%d'), COALESCE(NULLIF(TRIM(device_type), ''), '未分类') " +
             "ORDER BY timeBucket")
     List<DaPingMonitorRowVO.EnergyTrendRow> selectEnergyTrendFromMeter();

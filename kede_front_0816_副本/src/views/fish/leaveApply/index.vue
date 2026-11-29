@@ -155,7 +155,7 @@
       </div>
     </el-dialog>
 
-    <el-dialog title="离职申请详情" :visible.sync="detailOpen" width="640px" append-to-body>
+    <el-dialog title="离职申请详情" :visible.sync="detailOpen" width="640px" custom-class="hr-detail-dialog" append-to-body>
       <el-descriptions :column="2" border size="small" v-if="detailRow">
         <el-descriptions-item label="申请编号">{{ detailRow.applyNo }}</el-descriptions-item>
         <el-descriptions-item label="审批状态">
@@ -396,3 +396,20 @@ export default {
   }
 }
 </script>
+
+<style lang="scss">
+.hr-detail-dialog .el-descriptions__body {
+  background-color: #132233 !important;
+  color: #e2e8f0 !important;
+}
+.hr-detail-dialog .el-descriptions-item__label.is-bordered-label {
+  background-color: #1a2d42 !important;
+  color: #93c5fd !important;
+  border-color: rgba(56, 189, 248, 0.22) !important;
+}
+.hr-detail-dialog .el-descriptions-item__content {
+  background-color: #132233 !important;
+  color: #e2e8f0 !important;
+  border-color: rgba(56, 189, 248, 0.22) !important;
+}
+</style>
