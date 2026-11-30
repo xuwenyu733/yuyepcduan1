@@ -456,7 +456,8 @@ export default {
 
 <style scoped>
 .config-page {
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   background: #f7f8fa;
   position: relative;
 }

@@ -385,7 +385,7 @@ export default {
       const start = new Date(end.getTime() - (this.periodDays - 1) * 86400000)
       return { startDate: fmt(start), endDate: fmt(end) }
     },
-    /** 顶部三卡：全量存塘汇总（不受各图筛选影响） */
+    /** 顶部三卡：价值/尾数优先用后端 totalAssets（与首页同口径），重量仍按池汇总 */
     summaryTotals() {
       const ponds = this.pondProductivity || []
       let value = 0
@@ -397,7 +397,11 @@ export default {
         count += m.count
         weightKg += m.weightKg
       })
-      if (!ponds.length) {
+      const backendValue = Number(this.totalAssets && this.totalAssets.fish)
+      const backendCount = Number(this.totalAssets && this.totalAssets.fishCount)
+      if (Number.isFinite(backendValue) && backendValue > 0) value = backendValue
+      if (Number.isFinite(backendCount) && backendCount > 0) count = backendCount
+      if (!ponds.length && !(value > 0)) {
         value = Number(this.totalAssets.fish) || 0
         count = Number(this.totalAssets.fishCount) || 0
       }
@@ -612,8 +616,9 @@ export default {
       this.fetchDashboardData()
     },
     formatWan(value) {
+      // 与首页 formatWanYuan 一致：两位小数，避免 10.39 万 vs 10.4 万观感不一致
       const n = Number(value) || 0
-      return (n / 10000).toFixed(1)
+      return (n / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     },
     formatInt(value) {
       const n = Math.round(Number(value) || 0)
@@ -1144,7 +1149,9 @@ ${worksheetXml}
 <style scoped>
 .app-container {
   position: relative;
-  min-height: 100vh;
+  /* AppMain 已约束视口，避免再撑出空白滚动 */
+  min-height: 0;
+  height: auto;
   background-color: #0b1120; /* 深色背景 */
   color: #e2e8f0;
 }

@@ -15,10 +15,10 @@
             :value="item.workshopId"></el-option>
         </el-select>
       </el-form-item>
-      <el-form-item label="系统" prop="pondNum">
-        <el-select style="width:100%;" v-model="queryParams.pondNum" placeholder="请选择系统" filterable clearable @change="querySearch($event, -2.3)">
-          <el-option v-for="(item, index) in systemList" :key="item.id+'__'+index" :label="`${item.pondSystemName}`"
-            :value="item.pondNum"></el-option>
+      <el-form-item label="系统" prop="pondSystemId">
+        <el-select style="width:100%;" v-model="queryParams.pondSystemId" placeholder="请选择系统" filterable clearable @change="querySearch($event, -2.3)">
+          <el-option v-for="(item, index) in systemList" :key="(item.id != null ? item.id : item.pondNum)+'__'+index" :label="`${item.pondSystemName}`"
+            :value="item.id"></el-option>
         </el-select>
       </el-form-item>
       <el-form-item label="池号" prop="pondDetailNum">
@@ -330,7 +330,15 @@ import { UserInfoKey } from "@/utils/constants";
 import {listSimpleDepts} from "@/api/system/dept";
 import Treeselect from "@riophae/vue-treeselect";
 import "@riophae/vue-treeselect/dist/vue-treeselect.css";
-import { notifySharedSiteOptionsChanged, resolveCurrentUserDeptId } from "@/utils/siteOptions";
+import {
+  loadSharedSiteOptions,
+  notifySharedSiteOptionsChanged,
+  pickPondOptionItems,
+  pickSystemOptionItems,
+  pickWorkshopOptionItems,
+  resolveCurrentUserDeptId,
+  SITE_OPTIONS_CHANGED_EVENT,
+} from "@/utils/siteOptions";
 
 export default {
   name: "ZkPond",
@@ -367,6 +375,7 @@ export default {
       workshopList: [], 
       pondSystemList: [], 
       systemList: [], 
+      siteOptions: null,
       userList1: [],
       fishLogInfo: [],
       // 弹出层标题
@@ -383,6 +392,9 @@ export default {
         fishNumType: "1", // 1:养殖中;2:空闲中;3:全部;
         workshopName: null,
         workshopId: null,
+        pondSystemId: null,
+        pondNum: null,
+        pondDetailNum: null,
         longitude: null,
         dimension: null,
         userName: null,
@@ -410,7 +422,6 @@ export default {
   },
   created() {
     this.userInfo = JSON.parse(localStorage.getItem(UserInfoKey));
-    // console.log(`============>userInfo:${JSON.stringify(this.userInfo)}`);
     const deptId = resolveCurrentUserDeptId();
     if (deptId != null) this.queryParams.deptId = deptId;
     this.getList();
@@ -418,6 +429,16 @@ export default {
     this.getPondList();
     this.getPondSystemList();
     this.getTreeselect();
+    this.loadSiteFilterOptions();
+    this._onSiteOptionsChanged = () => this.loadSiteFilterOptions();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(SITE_OPTIONS_CHANGED_EVENT, this._onSiteOptionsChanged);
+    }
+  },
+  beforeDestroy() {
+    if (typeof window !== 'undefined' && this._onSiteOptionsChanged) {
+      window.removeEventListener(SITE_OPTIONS_CHANGED_EVENT, this._onSiteOptionsChanged);
+    }
   },
   watch: {
     'form.fishSpec': {
@@ -466,24 +487,29 @@ export default {
       this.searchType = searchType;
       this.queryParams.batchNumber = "";
       this.queryParams.workshopId = "";
+      this.queryParams.pondSystemId = "";
       this.queryParams.pondNum = "";
       this.queryParams.pondDetailNum = "";
       this.queryParams.logType = searchType;
-      // console.log(`================>${JSON.stringify(this.pondList)}`);
       if(this.searchType == -2.1) {
         this.queryParams.batchNumber = item;
       } else if(this.searchType == -2.2) {
         this.queryParams.workshopId = item;
+        this.applySiteCascadeFilters(item, '', '');
       } else if(this.searchType == -2.3) {
-        // 系统
-        let currPond = this.getPondInfo(this.pondList, null, item, null);
-        this.queryParams.workshopId = currPond.workshopId;
-        this.queryParams.pondNum = item;
+        // value 用 pondSystemId，避免同 pondNum（如 s-1）跨车间 find 命中第一条
+        const sys = (this.systemList || []).find((s) => String(s.id) === String(item));
+        this.queryParams.workshopId = sys ? sys.workshopId : this.queryParams.workshopId;
+        this.queryParams.pondSystemId = item;
+        this.queryParams.pondNum = sys ? sys.pondNum : "";
+        this.applySiteCascadeFilters(this.queryParams.workshopId, item, '');
       } else if(this.searchType == -2.4) {
-        // 池号
-        let currPond = this.getPondInfo(this.pondList, null, null, item);
-        this.queryParams.workshopId = currPond.workshopId;
-        this.queryParams.pondNum = currPond.pondNum;
+        const pond = (this.pondList || []).find((p) => String(p.pondDetailNum) === String(item));
+        if (pond) {
+          this.queryParams.workshopId = pond.workshopId;
+          this.queryParams.pondSystemId = pond.pondSystemId != null ? pond.pondSystemId : "";
+          this.queryParams.pondNum = pond.pondNum;
+        }
         this.queryParams.pondDetailNum = item;
       }
       this.getList();
@@ -491,7 +517,7 @@ export default {
     getPondInfo(list, workshopId, pondNum, pondDetailNum) {
       if(!(list && list.length)) return;
       let item = null;
-      list.forEach((curr, index) => {
+      list.forEach((curr) => {
         if(workshopId == curr.workshopId) {
           item = curr;
           return;
@@ -515,19 +541,95 @@ export default {
           query: {  },
       });
     },
+    /**
+     * 筛选项与全站统一：车间/系统/池号来自生产记录三表
+     */
+    async loadSiteFilterOptions() {
+      this.siteOptions = await loadSharedSiteOptions({ force: false });
+      this.applySiteCascadeFilters(
+        this.queryParams.workshopId,
+        this.queryParams.pondSystemId,
+        this.queryParams.pondDetailNum
+      );
+    },
+    /**
+     * 按当前车间/系统收窄下拉，文案与其它页同源
+     * @param {string|number} workshopId 车间 id
+     * @param {string|number} pondSystemId 系统 id（唯一，不用 pondNum）
+     * @param {string} pondDetailNum 池号
+     */
+    applySiteCascadeFilters(workshopId, pondSystemId, pondDetailNum) {
+      const opts = this.siteOptions;
+      if (!opts) {
+        this.getWorkshopList();
+        return;
+      }
+      this.workshopList = pickWorkshopOptionItems(opts).map((o) => ({
+        id: o.id,
+        workshopId: o.id,
+        workshopName: o.label || o.name,
+      }));
+      const seenSys = new Set();
+      this.systemList = pickSystemOptionItems(opts, workshopId || '').map((o) => ({
+        id: o.id != null ? o.id : o.value,
+        pondNum: o.systemNum || o.pondNum || '',
+        pondSystemName: o.label || o.name,
+        workshopId: o.workshopId != null ? o.workshopId : o.workshopValue,
+        workshopName: o.workshopName,
+      })).filter((s) => {
+        const name = String(s.pondSystemName || '').trim();
+        // 防止脏数据/旧缓存把池名塞进系统下拉
+        if (!name || /^\d+号池$/.test(name) || /^网箱\d+$/.test(name)) return false;
+        if (s.id == null && (s.pondNum == null || String(s.pondNum).trim() === '')) return false;
+        const k = s.id != null ? String(s.id) : (String(s.workshopId || '') + '|' + String(s.pondNum));
+        if (seenSys.has(k)) return false;
+        seenSys.add(k);
+        return true;
+      });
+      const systemOpt = pondSystemId
+        ? (this.systemList.find((s) => String(s.id) === String(pondSystemId)) || null)
+        : null;
+      const systemValue = systemOpt
+        ? (systemOpt.id != null ? systemOpt.id : systemOpt.pondNum)
+        : pondSystemId;
+      this.pondList = pickPondOptionItems(opts, workshopId || '', systemValue || '').map((o) => ({
+        id: o.id,
+        pondDetailNum: o.rawCode || o.value,
+        pondName: o.pondName || o.label,
+        pondNum: o.pondNum || '',
+        pondSystemId: o.systemValue != null ? o.systemValue : o.pondSystemId,
+        workshopId: o.workshopValue,
+        workshopName: o.workshopName,
+        pondSystemName: o.systemName,
+      })).filter((p) => p.pondDetailNum != null && String(p.pondDetailNum).trim() !== '');
+    },
     getWorkshopList() {
-      let shopTemp = [];
-      let systemTemp = [];
-      this.pondList.forEach((item, index) => {
-        if(!shopTemp.includes(item.workshopId)) {
+      const shopTemp = [];
+      const systemTemp = [];
+      this.workshopList = [];
+      this.systemList = [];
+      (this.pondList || []).forEach((item) => {
+        if (item.workshopId != null && !shopTemp.includes(item.workshopId)) {
+          shopTemp.push(item.workshopId);
           this.workshopList.push(item);
         }
-        if(!systemTemp.includes(item.pondNum)) {
-          this.systemList.push(item);
-        }
-      })
-      // console.log(`workshopList====================>${JSON.stringify(this.workshopList)}`);
-      // console.log(`systemList====================>${JSON.stringify(this.systemList)}`);
+        // 兜底：只用系统名/编号，禁止把池名（1号池）当成系统选项
+        const sysName = String(item.pondSystemName || item.systemName || '').trim();
+        if (!sysName || /^\d+号池$/.test(sysName) || /^网箱\d+$/.test(sysName)) return;
+        if (item.pondSystemId == null && (item.pondNum == null || item.pondNum === '')) return;
+        const sysKey = item.pondSystemId != null
+          ? String(item.pondSystemId)
+          : (String(item.workshopId || '') + '|' + String(item.pondNum || ''));
+        if (systemTemp.includes(sysKey)) return;
+        systemTemp.push(sysKey);
+        this.systemList.push({
+          id: item.pondSystemId != null ? item.pondSystemId : item.id,
+          pondNum: item.pondNum,
+          pondSystemName: sysName,
+          workshopId: item.workshopId,
+          workshopName: item.workshopName,
+        });
+      });
     },
     showFishLog(currItem, addType) {
       if(addType == 1) {
@@ -571,22 +673,13 @@ export default {
       console.log("===========>"+JSON.stringify(this.form));
     },
     getPondList() {
-      this.pondList = []
-      let params = {
-        pageNo: 1,
-        pageSize: 500,
-      }
-      // console.log(`==============>getPondList 1 `);
-      getZkPondPage(params).then(response => {
-        this.pondList.push(...response.data.list)
-        // this.workshopList.forEach(obj => {
-        //   let tempStr = `${obj.deptName}-${obj.nickname}`;
-        //   obj.nickname = tempStr;
-        //   console.log("===========>"+JSON.stringify(obj));
-        // })
-        // console.log(`getZkPondPage==================>${JSON.stringify(this.pondList)}`);
+      // 筛选项优先 loadSiteFilterOptions；此处仅作 siteOptions 未就绪时的回退
+      const params = { pageNo: 1, pageSize: 500 };
+      getZkPondPage(params).then((response) => {
+        if (this.siteOptions && (this.siteOptions.workshopOptions || []).length) return;
+        this.pondList = response.data.list || [];
         this.getWorkshopList();
-      })
+      });
     },
     /** 查询列表 */
     getList() {

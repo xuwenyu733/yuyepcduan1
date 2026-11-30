@@ -26,6 +26,13 @@ public final class DeptSqlFragments {
                     + "<foreach collection='deptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach>"
                     + "</if>";
 
+    /** 车间数控等：按鱼池所属车间收窄（与前端车间筛选一致） */
+    public static final String AND_ZP_WORKSHOP_ID =
+            "<if test='workshopId != null'> AND zp.workshop_id = #{workshopId}</if>";
+
+    public static final String AND_WORKSHOP_ID =
+            "<if test='workshopId != null'> AND workshop_id = #{workshopId}</if>";
+
     public static final String AND_A_DEPT_ID_IN =
             "<if test='deptIds != null and deptIds.size() &gt; 0'> AND a.dept_id IN "
                     + "<foreach collection='deptIds' item='did' open='(' separator=',' close=')'>#{did}</foreach>"

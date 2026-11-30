@@ -90,11 +90,13 @@ public class DaPingController {
     @GetMapping("/getOverview3")
     @Operation(summary = "系统总览大屏-渔况智览6模块数据")
     @Parameter(name = "deptId", description = "归属部门（本部门+子部门）；不传则取登录用户部门", required = false)
+    @Parameter(name = "workshopId", description = "车间 id；车间数控等场景按车间收窄，与详情页口径一致", required = false)
     public CommonResult<DaPingOverview3RespVO> getOverview3(
-            @RequestParam(value = "deptId", required = false) Long deptId) {
+            @RequestParam(value = "deptId", required = false) Long deptId,
+            @RequestParam(value = "workshopId", required = false) Long workshopId) {
         List<Long> deptIds = deptScopeSupport.resolveDeptIds(deptId);
         DaPingOverview3RespVO resp = new DaPingOverview3RespVO();
-        List<BiologicalAssetWorthVO> biologicalAssets = daPingMapper.selectBiologicalAssetWorthList(deptIds);
+        List<BiologicalAssetWorthVO> biologicalAssets = daPingMapper.selectBiologicalAssetWorthList(deptIds, workshopId);
         resp.setBiologicalAssets(biologicalAssets);
         BigDecimal totalWorth = BigDecimal.ZERO;
         if (EasyListUtil.isNotEmpty(biologicalAssets)) {
@@ -105,11 +107,11 @@ public class DaPingController {
             }
         }
         resp.setTotalWorth(totalWorth);
-        resp.setHealthList(daPingMapper.selectPondHealthStatusList(deptIds));
-        resp.setMortalityStats(daPingMapper.selectMortalityStats(deptIds));
-        resp.setPrecisionFeeding(daPingMapper.selectPrecisionFeeding(deptIds));
-        resp.setGrowthCurve(daPingMapper.selectGrowthCurveList(deptIds));
-        resp.setFeedCoefficient(daPingMapper.selectFeedCoefficient(deptIds));
+        resp.setHealthList(daPingMapper.selectPondHealthStatusList(deptIds, workshopId));
+        resp.setMortalityStats(daPingMapper.selectMortalityStats(deptIds, workshopId));
+        resp.setPrecisionFeeding(daPingMapper.selectPrecisionFeeding(deptIds, workshopId));
+        resp.setGrowthCurve(daPingMapper.selectGrowthCurveList(deptIds, workshopId));
+        resp.setFeedCoefficient(daPingMapper.selectFeedCoefficient(deptIds, workshopId));
         return success(resp);
     }
 

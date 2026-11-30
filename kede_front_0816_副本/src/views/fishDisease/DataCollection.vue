@@ -479,7 +479,8 @@ export default {
 
 <style scoped>
 .collect-page {
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   background: #0a1520;
   position: relative;
 }

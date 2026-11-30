@@ -1530,7 +1530,8 @@ export default {
 }
 .system-container {
   position: relative;
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   background: #0b0f19; /* 深色背景 */
   color: #e5e7eb;
 }

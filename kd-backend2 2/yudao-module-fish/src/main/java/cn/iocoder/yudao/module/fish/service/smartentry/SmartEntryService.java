@@ -163,7 +163,7 @@ public class SmartEntryService {
             List<Map<String, Object>> entries = jdbc.query(
                     "SELECT id,title,LEFT(content,5000) AS content,category,species,tags,creator,create_time FROM zk_smart_entry WHERE tenant_id=? ORDER BY id DESC LIMIT 8",
                     this::entryRow, tenantId);
-            addImages(entries, tenantId);
+        addImages(entries, tenantId);
             ranked.addAll(entries);
         } else {
             String semQuery = (q + " " + String.join(" ", expanded)).trim();

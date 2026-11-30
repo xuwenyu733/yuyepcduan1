@@ -47,6 +47,7 @@
           <el-select v-model="filters.growthStage" multiple placeholder="发育阶段筛选" style="width: 160px;" size="small" class="dark-select">
             <el-option v-for="s in availableStages" :key="s" :label="s" :value="s"></el-option>
           </el-select>
+          <el-button size="small" icon="el-icon-refresh" class="dark-reset-btn" @click="resetFilters">重置筛选</el-button>
         </div>
       </el-card>
       <!-- Stats Cards -->
@@ -213,66 +214,66 @@
                   <div slot="header" class="flex items-center gap-2 font-bold text-white">
                     <i class="el-icon-info text-blue-400"></i> 鱼池基本信息
                   </div>
-                  <el-row :gutter="20">
+                  <el-row :gutter="20" class="pond-basic-grid">
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">池号</div>
-                      <div class="font-medium">{{ selectedPond.pondDetailNum || selectedPond.name }}</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.pondDetailNum || selectedPond.name }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">所属车间</div>
-                      <div class="font-medium">{{ selectedPond.workshopName }}</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.workshopName }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">所属系统</div>
-                      <div class="font-medium">{{ selectedPond.systemName }}</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.systemName }}</div>
                     </el-col>
-                    <el-col :span="8" class="mb-4">
+                    <el-col :span="24" class="mb-4">
                       <div class="text-sm text-gray-400">养殖批次</div>
-                      <div class="font-medium">{{ selectedPond.batchNumber || '-' }}</div>
+                      <div class="pond-info-value pond-info-batch font-medium" :title="selectedPond.batchNumber || '-'">{{ selectedPond.batchNumber || '-' }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">规格</div>
-                      <div class="font-medium">{{ formatFishSpec(selectedPond.averageWeight) }}</div>
+                      <div class="pond-info-value font-medium">{{ formatFishSpec(selectedPond.averageWeight) }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">养殖水体</div>
-                      <div class="font-medium">{{ selectedPond.capacity }} m³</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.capacity }} m³</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">鱼类品种</div>
-                      <div class="font-medium">{{ selectedPond.fishSpecies }}</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.fishSpecies }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">鱼数量</div>
-                      <div class="font-medium">{{ selectedPond.fishCount.toLocaleString() }} 尾</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.fishCount.toLocaleString() }} 尾</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">平均体重</div>
-                      <div class="font-medium">{{ formatFishSpec(selectedPond.averageWeight) }}</div>
+                      <div class="pond-info-value font-medium">{{ formatFishSpec(selectedPond.averageWeight) }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">总生物量</div>
-                      <div class="font-medium">{{ selectedPond.totalBiomass }} kg</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.totalBiomass }} kg</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">养殖天数</div>
-                      <div class="font-medium">{{ selectedPond.age }} 天</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.age }} 天</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">平均密度</div>
-                      <div class="font-medium">{{ selectedPond.avgDensity != null ? selectedPond.avgDensity : '-' }} 尾/m³</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.avgDensity != null ? selectedPond.avgDensity : '-' }} 尾/m³</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">健康状态</div>
-                      <div class="font-medium">{{ selectedPond.pondStatus }}</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.pondStatus }}</div>
                     </el-col>
                     <el-col :span="8" class="mb-4">
                       <div class="text-sm text-gray-400">今日死亡</div>
-                      <div class="font-medium">{{ selectedPond.todayDeathCount != null ? selectedPond.todayDeathCount : 0 }} 尾</div>
+                      <div class="pond-info-value font-medium">{{ selectedPond.todayDeathCount != null ? selectedPond.todayDeathCount : 0 }} 尾</div>
                     </el-col>
-                    <el-col :span="8" class="mb-4">
+                    <el-col :span="16" class="mb-4">
                       <div class="text-sm text-gray-400">水质情况</div>
-                      <div class="font-medium text-xs">
+                      <div class="pond-info-value font-medium text-xs">
                         水温 {{ (selectedPond.waterQuality && selectedPond.waterQuality.temperature) != null ? selectedPond.waterQuality.temperature : '-' }}℃ /
                         溶氧 {{ (selectedPond.waterQuality && selectedPond.waterQuality.dissolvedOxygen) != null ? selectedPond.waterQuality.dissolvedOxygen : '-' }} /
                         氨氮 {{ (selectedPond.waterQuality && selectedPond.waterQuality.ammonia) != null ? selectedPond.waterQuality.ammonia : '-' }} /
@@ -1541,6 +1542,22 @@ export default {
     handlePondFilterChange() {
       this.selectedPond = null;
     },
+    resetFilters() {
+      this.searchTerm = '';
+      this.selectedWorkshopId = 'all';
+      this.selectedSystemId = 'all';
+      this.filterPond = '';
+      this.filterBatch = '';
+      this.filterSpecies = '';
+      this.filterSpec = '';
+      this.filters = { status: [], growthStage: [] };
+      this.selectedPond = null;
+      this.$nextTick(() => {
+        if (this.filteredPonds && this.filteredPonds.length) {
+          this.selectPond(this.filteredPonds[0]);
+        }
+      });
+    },
     selectPond(pond) {
       this.selectedPond = pond;
       this.activeTab = 'feeding';
@@ -1716,7 +1733,8 @@ export default {
 .border-gray-700 { border-color: #374151; }
 
 /* Layout & Typography */
-.min-h-screen { min-height: 100vh; }
+/* 外层由 AppMain 滚动；勿用 100vh 再撑一截空白 */
+.min-h-screen { min-height: 0; }
 .container { max-width: 100%; margin: 0 auto; }
 .py-2 { padding-top: 0.5rem; padding-bottom: 0.5rem; }
 .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }
@@ -1789,12 +1807,36 @@ export default {
 ::v-deep .dark-inner-card .el-card__header {
   border-bottom-color: #374151;
 }
+/* 长批次号等字段禁止溢出盖住相邻列 */
+.pond-basic-grid .el-col {
+  min-width: 0;
+}
+.pond-info-value {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+.pond-info-batch {
+  white-space: normal;
+}
 
 ::v-deep .dark-input .el-input__inner,
 ::v-deep .dark-select .el-input__inner {
   background-color: #1f2937;
   border-color: #374151;
   color: #e5e7eb;
+}
+.dark-reset-btn {
+  background: #1f2937;
+  border-color: #4b5563;
+  color: #e5e7eb;
+}
+.dark-reset-btn:hover,
+.dark-reset-btn:focus {
+  background: #374151;
+  border-color: #6b7280;
+  color: #fff;
 }
 ::v-deep .dark-input .el-input__inner:focus,
 ::v-deep .dark-select .el-input__inner:focus {

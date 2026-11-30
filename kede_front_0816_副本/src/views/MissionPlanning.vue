@@ -2172,8 +2172,9 @@ export default {
   overflow: hidden;
 }
 .task-planning-page {
-  height: 100vh;
-  height: 100dvh;
+  /* 放在 AppMain 内，用 100% 填满可视区，避免再叠一层 100vh 空滚 */
+  height: 100%;
+  min-height: 0;
   padding: 10px 12px;
   background:
     radial-gradient(ellipse at 20% -10%, rgba(0, 80, 120, 0.22) 0%, transparent 45%),
@@ -3146,7 +3147,7 @@ export default {
 }
 
 @media (max-width: 1100px) {
-  .task-planning-page { overflow: auto; height: auto; min-height: 100vh; }
+  .task-planning-page { overflow: auto; height: auto; min-height: 0; }
   .plan-grid { grid-template-columns: repeat(2, 1fr); flex: none; min-height: 420px; }
   .plan-card { min-height: 420px; }
 

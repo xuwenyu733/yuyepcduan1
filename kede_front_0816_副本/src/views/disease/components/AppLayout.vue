@@ -212,7 +212,8 @@ export default {
 
 <style scoped>
 .app-layout {
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   display: flex;
   background: #f7f8fa;
 }

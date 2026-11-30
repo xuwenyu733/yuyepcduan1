@@ -513,7 +513,8 @@ export default {
 .work-performance-container {
   padding: 24px;
   background: transparent;
-  min-height: calc(100vh - 100px);
+  min-height: 0;
+  height: auto;
 
   .performance-header {
     display: flex;

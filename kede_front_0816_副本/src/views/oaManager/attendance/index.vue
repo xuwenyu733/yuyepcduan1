@@ -965,7 +965,8 @@ $text-muted: rgba(255, 255, 255, 0.62);
 .attendance-setting-container {
   padding: 20px;
   background: $bg-deep;
-  min-height: calc(100vh - 84px);
+  min-height: 0;
+  height: auto;
 
   .header-section {
     background: linear-gradient(180deg, #122033 0%, $bg-panel 100%);

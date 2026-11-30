@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container">
+  <div class="app-container grow-model-page">
     <PageLoadingMask
       :visible="loading && !(pools && pools.length) && !(batchList && batchList.length)"
       text="正在加载生长模型数据…"
@@ -59,10 +59,14 @@
         </div>
 
         <el-form-item label="当前鱼种" class="mb0 ml20 search-item">
-          <div :class="['fish-species-tag', currentSpecies === 'salmon' ? 'tag-salmon' : 'tag-seabass']">
+          <div
+            v-if="filterSpecies"
+            :class="['fish-species-tag', currentSpecies === 'salmon' ? 'tag-salmon' : 'tag-seabass']"
+          >
             <i :class="currentSpecies === 'salmon' ? 'el-icon-s-opportunity' : 'el-icon-dish'" style="margin-right:4px"></i>
-            {{ currentSpeciesName || '未知鱼种' }}
+            {{ currentSpeciesName || filterSpecies }}
           </div>
+          <div v-else class="fish-species-tag tag-empty">无</div>
         </el-form-item>
       </el-form>
     </el-card>
@@ -95,7 +99,7 @@
       </el-card>
     </div>
 
-    <el-row :gutter="20">
+    <el-row :gutter="20" type="flex" align="top">
       <!-- 左侧控制面板 -->
       <el-col :span="6">
         <!-- 养殖参数监测 -->
@@ -183,11 +187,11 @@
       <el-col :span="18">
         <el-card shadow="hover" class="mb20">
           <el-tabs v-model="activeTab">
-            <el-tab-pane label="体重生长曲线" name="weight">
-              <div id="weightChart" style="height: 400px; width: 100%;"></div>
+            <el-tab-pane label="体重生长曲线" name="weight" lazy>
+              <div id="weightChart" class="grow-chart-box"></div>
             </el-tab-pane>
-            <el-tab-pane label="体长生长曲线" name="length">
-              <div id="lengthChart" style="height: 400px; width: 100%;"></div>
+            <el-tab-pane label="体长生长曲线" name="length" lazy>
+              <div id="lengthChart" class="grow-chart-box"></div>
             </el-tab-pane>
           </el-tabs>
         </el-card>
@@ -357,7 +361,7 @@
         </el-card>
 
         <!-- 营养需求表 -->
-        <el-card shadow="hover" class="mb20">
+        <el-card shadow="hover" class="mb0 grow-model-last-card">
           <div slot="header" class="flex justify-between items-center">
             <span class="font-bold"><i class="el-icon-notebook-2 mr5"></i>各生长阶段营养需求</span>
             <div>
@@ -551,8 +555,20 @@ export default {
   watch: {
     activeTab(val) {
       this.$nextTick(() => {
-        if (val === 'weight' && this.weightChart) this.weightChart.resize();
-        if (val === 'length' && this.lengthChart) this.lengthChart.resize();
+        // lazy 页签会卸载 DOM，需重建图表，避免占位/空实例
+        if (val === 'weight') {
+          if (this.lengthChart) {
+            this.lengthChart.dispose();
+            this.lengthChart = null;
+          }
+          this.renderWeightChart();
+        } else if (val === 'length') {
+          if (this.weightChart) {
+            this.weightChart.dispose();
+            this.weightChart = null;
+          }
+          this.renderLengthChart();
+        }
       });
     }
   },
@@ -683,9 +699,18 @@ export default {
         || null;
     },
     syncCurrentSpeciesFromLabel(label, speciesId) {
+      // 「当前鱼种」仅反映品种筛选；未选品种时展示「无」，不从池/批次自动带出
+      if (!this.filterSpecies) {
+        this.currentSpeciesName = '';
+        if (label) {
+          this.currentSpecies = this.mapSpeciesType(label);
+          if (speciesId != null && speciesId !== '') this.currentSpeciesId = speciesId;
+          this.updateParamsBySpecies();
+        }
+        return;
+      }
       if (!label) return;
       this.currentSpecies = this.mapSpeciesType(label);
-      // 展示名以用户筛选为准，避免选「大西洋鲑」却显示「三文鱼」
       this.currentSpeciesName = this.filterSpecies || label;
       if (speciesId != null && speciesId !== '') this.currentSpeciesId = speciesId;
       this.updateParamsBySpecies();
@@ -852,7 +877,7 @@ export default {
     handleFlatFilterChange() {
       // 立即给出加载反馈，避免用户误以为未响应
       this.loading = true;
-      // 品种筛选优先同步「当前鱼种」，避免大西洋鲑 / 三文鱼显示不一致
+      // 品种筛选优先同步「当前鱼种」；清空品种时显示「无」
       if (this.filterSpecies) {
         const matched = this.findBatchBySpecies(this.filterSpecies)
           || this.findPondBySpecies(this.filterSpecies);
@@ -860,6 +885,8 @@ export default {
           this.filterSpecies,
           matched ? matched.speciesId : this.currentSpeciesId
         );
+      } else {
+        this.currentSpeciesName = '';
       }
       if (this.filterPond) {
         const poolId = this.resolvePoolIdFromFilter(this.filterPond);
@@ -1139,12 +1166,36 @@ export default {
 </script>
 
 <style scoped lang="scss">
-.app-container {
+/* 高度跟随内容，避免 min-height 把视口撑出大块空白可滚动区 */
+.app-container.grow-model-page {
   position: relative;
   background-color: #0b0f19;
-  min-height: calc(100vh - 84px);
+  min-height: 0;
+  height: auto;
+  margin: 0;
   color: #ffffff;
-  padding: 20px;
+  padding: 16px 20px 12px;
+  box-sizing: border-box;
+}
+.grow-chart-box {
+  height: 400px;
+  width: 100%;
+}
+.grow-model-last-card {
+  margin-bottom: 0 !important;
+}
+/* 防止未激活页签仍占高度（部分主题会盖掉 v-show） */
+::v-deep .el-tabs__content {
+  overflow: hidden;
+}
+::v-deep .el-tab-pane[style*="display: none"],
+::v-deep .el-tab-pane[aria-hidden="true"] {
+  display: none !important;
+  height: 0 !important;
+  max-height: 0 !important;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
 
 ::v-deep {
@@ -1417,6 +1468,11 @@ export default {
   border-color: #3b82f6;
   color: #3b82f6;
   background-color: rgba(59, 130, 246, 0.1);
+}
+.tag-empty {
+  border-color: #4b5563;
+  color: #9ca3af;
+  background-color: rgba(75, 85, 99, 0.2);
 }
 .el-select ::v-deep .el-input__inner {
   background-color: #0b0f19 !important;

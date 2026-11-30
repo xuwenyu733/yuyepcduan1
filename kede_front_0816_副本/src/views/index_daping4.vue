@@ -383,8 +383,8 @@
                     <div class="tank bio-tank">
                       <div class="model-label">
                         <div class="l-title"><span class="dot"></span>生物池</div>
-                        <div class="l-val">水温: <span class="text-emerald">28.2 °C</span></div>
-                        <div class="l-val">菌群活性: <span class="text-emerald">91.9 %</span></div>
+                        <div class="l-val">水温: <span class="text-emerald">{{ schematicBioTemp }} °C</span></div>
+                        <div class="l-val">溶氧: <span class="text-emerald">{{ schematicOxygenLevel }} %</span></div>
                       </div>
                       <div class="tank-body"></div>
                       <div class="decorate-ring"></div>
@@ -393,8 +393,8 @@
                     <div class="tank oxy-tank">
                       <div class="model-label">
                         <div class="l-title"><span class="dot"></span>加氧系统</div>
-                        <div class="l-val">氧气水平: <span class="text-emerald">95.7 %</span></div>
-                        <div class="l-val">功率: <span class="text-emerald">4.5 kW</span></div>
+                        <div class="l-val">溶氧: <span class="text-emerald">{{ liveWaterMetric.oxygen != null ? liveWaterMetric.oxygen.toFixed(2) : '--' }} mg/L</span></div>
+                        <div class="l-val">水温: <span class="text-emerald">{{ schematicBioTemp }} °C</span></div>
                       </div>
                       <div class="tank-body">
                         <div class="bubbles">
@@ -831,6 +831,7 @@ export default {
       workshopRegistry: [],
       healthPreviewItems: [],
       healthListLoading: false,
+      _bootstrapped: false,
     };
   },
   computed: {
@@ -904,20 +905,23 @@ export default {
       if (this.hasSiteScope) {
         ponds = ponds.filter((row) => pondRowMatchesScope(row, this.resolvedWorkshopScope, this.resolvedSystemScope));
       }
+      const w = this.liveWaterMetric || {};
+      const baseTemp = w.temp != null ? w.temp : null;
+      const baseOxy = w.oxygen != null ? w.oxygen : null;
       return ponds.slice(0, 3).map((p, i) => ({
-        label: p.label,
-        temp: (26.5 + i * 0.3).toFixed(1),
-        oxygen: (6.5 + i * 0.2).toFixed(1)
+        label: p.label || p.pondName || p.value,
+        temp: baseTemp != null ? (baseTemp + i * 0.05).toFixed(1) : '--',
+        oxygen: baseOxy != null ? (baseOxy + i * 0.05).toFixed(1) : '--'
       }));
     },
-    /** 按当前车间/系统过滤品种：去掉演示页写死的虹鳟/金鳟，并避免串车间品种 */
+    /** 生物资产：后端已按 workshopId 收窄时直接用；无 id 时才按名称兜底 */
     scopedBiologicalAssets() {
       const list = (this.overview && this.overview.biologicalAssets) || [];
       if (!this.hasSiteScope) return list;
+      if (this.resolvedWorkshopScope && this.resolvedWorkshopScope.id != null) return list;
       const wLabel = String((this.resolvedWorkshopScope && this.resolvedWorkshopScope.label) || this.activeWorkshop || '');
       const isGenericWorkshop = /车间\s*[123]|^[123]$/.test(wLabel);
       if (isGenericWorkshop) {
-        // 车间1/2/3：排除鲑/鳟/三文鱼等其它专车间品种
         return list.filter((a) => !/[鲑鳟]|三文鱼/.test(String(a.fishName || '')));
       }
       if (/鲑|三文/.test(wLabel)) {
@@ -932,6 +936,33 @@ export default {
       const list = this.scopedBiologicalAssets || [];
       if (!list.length) return Number((this.overview && this.overview.totalWorth) || 0);
       return list.reduce((sum, item) => sum + (Number(item.worth) || 0), 0);
+    },
+    /** 实时水质取值（与左侧水质卡同源，避免孪生图写死 28.2℃） */
+    liveWaterMetric() {
+      const rows = this.waterQualityRealtime || [];
+      const pick = (key) => {
+        const hit = rows.find((r) => r && String(r.key || '').toLowerCase() === key);
+        if (!hit || hit.value == null || hit.value === '') return null;
+        const n = Number(hit.value);
+        return Number.isFinite(n) ? n : null;
+      };
+      return {
+        temp: pick('temp'),
+        oxygen: pick('oxygen'),
+        ph: pick('ph'),
+        ammonia: pick('ammonia') || pick('nh4')
+      };
+    },
+    schematicBioTemp() {
+      const t = this.liveWaterMetric.temp;
+      return t != null ? t.toFixed(1) : '--';
+    },
+    schematicOxygenLevel() {
+      const o = this.liveWaterMetric.oxygen;
+      if (o == null) return '--';
+      // 溶氧 mg/L 映射为展示用饱和度近似（仅示意，与左侧 mg/L 同源）
+      const pct = Math.min(100, Math.max(0, (o / 12) * 100));
+      return pct.toFixed(1);
     },
     /** 事件轴：默认 6–21；存在更早/更晚节点时两端扩展 */
     eventAxisRange() {
@@ -982,10 +1013,16 @@ export default {
     '$route.query': {
       handler() {
         this.syncSiteScopeFromRoute();
+        this.loadOverview3();
         this.loadScopedHealthPreview();
       },
       deep: true
     },
+    activeWorkshop() {
+      // 车间切换后按车间 id 重拉总览（死亡率/投喂/FCR/资产与详情页同口径）
+      if (!this._bootstrapped) return;
+      this.loadOverview3();
+    }
   },
   created() {
     this.syncSiteScopeFromRoute();
@@ -1211,23 +1248,27 @@ export default {
       });
       this._modelScaleObserver.observe(el);
     },
-    bootstrapSiteContext() {
-      // 总览优先出屏；健康/筛选项/监控块错开，减轻切页卡顿
-      this.loadOverview3()
-        .then(() => {
-          this.persistDashboardSnapshot();
-          this.$nextTick(() => {
-            if (!this._isDestroyed) this.initGrowthChart();
-          });
-        })
-        .catch(() => {});
+    async bootstrapSiteContext() {
+      // 先解析车间 id，再拉 getOverview3，避免车间数控拿到全场汇总
+      this.syncSiteScopeFromRoute();
       const defer = (fn, ms) => setTimeout(() => {
         if (!this._isDestroyed) fn();
       }, ms);
-      defer(() => this.loadScopedHealthPreview(true), 180);
-      defer(() => this.loadWorkshopRegistryList(), 260);
-      defer(() => this.loadSiteOptions(), 340);
-      defer(() => this.loadLiveMonitorPanels(true), 420);
+      try {
+        await Promise.all([
+          this.loadWorkshopRegistryList(),
+          this.loadSiteOptions(false)
+        ]);
+      } catch (e) { /* ignore */ }
+      if (this._isDestroyed) return;
+      await this.loadOverview3().catch(() => {});
+      this._bootstrapped = true;
+      this.persistDashboardSnapshot();
+      this.$nextTick(() => {
+        if (!this._isDestroyed) this.initGrowthChart();
+      });
+      defer(() => this.loadScopedHealthPreview(true), 120);
+      defer(() => this.loadLiveMonitorPanels(true), 280);
     },
     resetDashboardScopedState() {
       this.overview = Object.assign({}, this.overview, {
@@ -1356,7 +1397,10 @@ export default {
     },
     async loadOverview3() {
       try {
-        const res = await getOverview3();
+        const params = {};
+        const wid = this.resolvedWorkshopScope && this.resolvedWorkshopScope.id;
+        if (wid != null && wid !== '') params.workshopId = wid;
+        const res = await getOverview3(params);
         if (res && res.data) {
           const data = res.data;
           this.overview = Object.assign({}, this.overview, {
@@ -1397,7 +1441,8 @@ export default {
     },
     async loadSiteOptions(force = false) {
       try {
-        this.siteOptions = await loadSharedSiteOptions({ includePonds: false, force: !!force });
+        // 含鱼池：孪生图鱼池标签与车间/系统筛选同源
+        this.siteOptions = await loadSharedSiteOptions({ includePonds: true, force: !!force });
       } catch (e) {
         console.warn('[index_daping4] site options', e);
       }

@@ -12,56 +12,54 @@ import java.util.List;
 @Mapper
 public interface DaPingMapper {
 
+    /**
+     * 生物资产按品种汇总：与生物资产评估页 dashboard 同口径——
+     * 重量用快照行 zpft.fish_spec（非鱼池主档 zp.fish_spec），单价取字典 remark（缺省 50）。
+     */
     @Select("<script>SELECT " +
             "    t1.fish_type AS fishType, " +
-            "    sdd.`label` AS fishName, " +
-            "    CAST(sdd.`remark` AS DECIMAL(10,2)) * t1.weight AS worth " +
+            "    COALESCE(sdd.`label`, CAST(t1.fish_type AS CHAR)) AS fishName, " +
+            "    SUM(t1.row_worth) AS worth " +
             "FROM ( " +
-            "    SELECT fish_type, SUM(weight) AS weight " +
-            "    FROM ( " +
-            "        SELECT " +
-            "            zpft.fish_type, " +
-            "            zpft.fish_num, " +
-            "            zp.fish_spec, " +
-            "            zp.pond_detail_num, " +
-            "            (zp.fish_spec * zpft.fish_num / 1000) AS weight " +
-            "        FROM zk_pond_fish_type zpft " +
-            "        LEFT JOIN zk_pond zp ON zp.id = zpft.pond_id " +
-            "        WHERE zpft.static_year = YEAR(NOW()) " +
-            "          AND zpft.static_month = MONTH(NOW()) " +
-            "          AND zpft.static_day = DAY(NOW()) " +
-            "          AND zp.id IS NOT NULL " +
+            "    SELECT " +
+            "        zpft.fish_type, " +
+            "        (COALESCE(zpft.fish_num, 0) * COALESCE( " +
+            "            CAST(NULLIF(REPLACE(REPLACE(REPLACE(IFNULL(zpft.fish_spec,''), 'g/尾', ''), 'g', ''), ' ', ''), '') AS DECIMAL(20,4)), " +
+            "            0) / 1000 " +
+            "         * COALESCE(CAST(sdd.remark AS DECIMAL(10,2)), 50)) AS row_worth " +
+            "    FROM zk_pond_fish_type zpft " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id " +
+            "    LEFT JOIN system_dict_data sdd ON CONVERT(sdd.value USING utf8mb4) = CONVERT(zpft.fish_type USING utf8mb4) " +
+            "        AND sdd.dict_type = 'zk_pond_fish_types' AND sdd.deleted = b'0' " +
+            "    WHERE zpft.deleted = b'0' " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
-            "        UNION ALL " +
-            "        SELECT " +
-            "            zpft.fish_type, " +
-            "            zpft.fish_num, " +
-            "            zp.fish_spec, " +
-            "            zp.pond_detail_num, " +
-            "            (zp.fish_spec * zpft.fish_num / 1000) AS weight " +
-            "        FROM zk_pond_fish_type zpft " +
-            "        LEFT JOIN zk_pond zp ON zp.id = zpft.pond_id " +
-            "        WHERE NOT EXISTS ( " +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
+            "      AND ( " +
+            "        (zpft.static_year = YEAR(NOW()) AND zpft.static_month = MONTH(NOW()) AND zpft.static_day = DAY(NOW())) " +
+            "        OR ( " +
+            "          NOT EXISTS ( " +
             "            SELECT 1 FROM zk_pond_fish_type t " +
-            "            WHERE t.static_year = YEAR(NOW()) " +
+            "            WHERE t.deleted = b'0' " +
+            "              AND t.static_year = YEAR(NOW()) " +
             "              AND t.static_month = MONTH(NOW()) " +
             "              AND t.static_day = DAY(NOW()) " +
-            "        ) " +
-            "          AND zp.id IS NOT NULL " +
-            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            "          ) " +
             "          AND (zpft.static_year, zpft.static_month, zpft.static_day) = ( " +
             "            SELECT static_year, static_month, static_day " +
             "            FROM zk_pond_fish_type " +
-            "            WHERE static_year &gt;= 2000 " +
+            "            WHERE deleted = b'0' AND static_year &gt;= 2000 " +
             "            ORDER BY static_year DESC, static_month DESC, static_day DESC " +
             "            LIMIT 1 " +
             "          ) " +
-            "    ) AS t1 " +
-            "    GROUP BY fish_type " +
+            "        ) " +
+            "      ) " +
             ") t1 " +
-            "LEFT JOIN system_dict_data sdd ON sdd.value COLLATE utf8mb4_0900_ai_ci = t1.fish_type " +
-            "    AND sdd.`dict_type` = 'zk_pond_fish_types'</script>")
-    List<BiologicalAssetWorthVO> selectBiologicalAssetWorthList(@Param("deptIds") List<Long> deptIds);
+            "LEFT JOIN system_dict_data sdd ON CONVERT(sdd.value USING utf8mb4) = CONVERT(t1.fish_type USING utf8mb4) " +
+            "    AND sdd.dict_type = 'zk_pond_fish_types' AND sdd.deleted = b'0' " +
+            "GROUP BY t1.fish_type, sdd.label " +
+            "ORDER BY worth DESC</script>")
+    List<BiologicalAssetWorthVO> selectBiologicalAssetWorthList(@Param("deptIds") List<Long> deptIds,
+                                                                @Param("workshopId") Long workshopId);
 
     @Select("<script>SELECT " +
             "    zph.pond_id AS pondId, " +
@@ -76,8 +74,10 @@ public interface DaPingMapper {
             "    SELECT MAX(id) FROM zk_pond_health GROUP BY pond_id " +
             ") AND zp.id IS NOT NULL " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             "</script>")
-    List<PondHealthStatusVO> selectPondHealthStatusList(@Param("deptIds") List<Long> deptIds);
+    List<PondHealthStatusVO> selectPondHealthStatusList(@Param("deptIds") List<Long> deptIds,
+                                                        @Param("workshopId") Long workshopId);
 
     @Select("<script>SELECT " +
             "    t1.dayDead, " +
@@ -94,15 +94,22 @@ public interface DaPingMapper {
             "    LEFT JOIN zk_pond zp ON zp.id = zpfd.pond_id " +
             "    WHERE zpfd.add_type = '-2' AND zp.id IS NOT NULL " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             "    GROUP BY zpfd.add_type " +
             ") t1 " +
             "LEFT JOIN ( " +
             "    SELECT (SELECT 1) AS id, SUM(fish_num) AS fishSum FROM zk_pond zp WHERE 1=1 " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             ") t2 ON t1.id = t2.id " +
             "LIMIT 1</script>")
-    MortalityStatsVO selectMortalityStats(@Param("deptIds") List<Long> deptIds);
+    MortalityStatsVO selectMortalityStats(@Param("deptIds") List<Long> deptIds,
+                                          @Param("workshopId") Long workshopId);
 
+    /**
+     * 精准投喂概览：今日投喂量只统计真正的「今天」，
+     * 不再回退到最近有投喂的历史日（否则首页 79kg、详情页今日 0 不一致）。
+     */
     @Select("<script>SELECT " +
             "    totalWeight, " +
             "    dayFeedCount, " +
@@ -111,33 +118,31 @@ public interface DaPingMapper {
             "    SELECT ( " +
             "        SELECT COALESCE(SUM(total_weight), 0) FROM zk_pond WHERE 1=1 " +
             DeptSqlFragments.AND_DEPT_ID_IN +
+            DeptSqlFragments.AND_WORKSHOP_ID +
             "    ) AS totalWeight, ( " +
-            "        SELECT COALESCE( " +
-            "            (SELECT SUM(feed_count) FROM zk_feeding_log WHERE DATE(feed_time) = DATE(NOW()) " +
-            DeptSqlFragments.AND_DEPT_ID_IN + "), " +
-            "            (SELECT SUM(feed_count) FROM zk_feeding_log WHERE DATE(feed_time) = ( " +
-            "                SELECT DATE(feed_time) FROM zk_feeding_log WHERE 1=1 " +
+            "        SELECT COALESCE(SUM(feed_count), 0) FROM zk_feeding_log " +
+            "        WHERE deleted = b'0' " +
+            "          AND feed_time &gt;= CURDATE() AND feed_time &lt; CURDATE() + INTERVAL 1 DAY " +
             DeptSqlFragments.AND_DEPT_ID_IN +
-            " ORDER BY feed_time DESC LIMIT 1 " +
-            "            ) " +
-            DeptSqlFragments.AND_DEPT_ID_IN + "), " +
-            "            0 " +
-            "        ) " +
+            DeptSqlFragments.AND_WORKSHOP_ID +
             "    ) AS dayFeedCount " +
             ") t1</script>")
-    PrecisionFeedingVO selectPrecisionFeeding(@Param("deptIds") List<Long> deptIds);
+    PrecisionFeedingVO selectPrecisionFeeding(@Param("deptIds") List<Long> deptIds,
+                                              @Param("workshopId") Long workshopId);
 
     @Select("<script>SELECT " +
             "    static_day AS staticDay, " +
             "    SUM(fish_gain_count) AS fishGainCount " +
             "FROM zk_pond_gain_log WHERE 1=1 " +
             DeptSqlFragments.AND_DEPT_ID_IN +
+            DeptSqlFragments.AND_WORKSHOP_ID +
             " GROUP BY static_day " +
             "ORDER BY static_day ASC</script>")
-    List<GrowthCurveItemVO> selectGrowthCurveList(@Param("deptIds") List<Long> deptIds);
+    List<GrowthCurveItemVO> selectGrowthCurveList(@Param("deptIds") List<Long> deptIds,
+                                                  @Param("workshopId") Long workshopId);
 
     @Select("<script>SELECT " +
-            "    (SELECT SUM(feed_count) FROM zk_feeding_log WHERE 1=1 " + DeptSqlFragments.AND_DEPT_ID_IN + ") AS feedCount, " +
+            "    (SELECT SUM(feed_count) FROM zk_feeding_log WHERE 1=1 " + DeptSqlFragments.AND_DEPT_ID_IN + DeptSqlFragments.AND_WORKSHOP_ID + ") AS feedCount, " +
             "    t1.accumulated_weight_gain AS accumulatedWeightGain, " +
             "    t2.sumDead, " +
             "    t3.initFishWeight " +
@@ -146,6 +151,7 @@ public interface DaPingMapper {
             "    FROM zk_fish_operation_log zfol " +
             "    WHERE DATE(NOW()) = log_day " +
             DeptSqlFragments.AND_DEPT_ID_IN +
+            DeptSqlFragments.AND_WORKSHOP_ID +
             ") t1 " +
             "LEFT JOIN ( " +
             "    SELECT (SELECT 1) AS id, t1.sumDead " +
@@ -157,6 +163,7 @@ public interface DaPingMapper {
             "        LEFT JOIN zk_pond zp ON zp.id = zpfd.pond_id " +
             "        WHERE zpfd.add_type = '-2' AND zp.id IS NOT NULL " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             "        GROUP BY zpfd.add_type " +
             "    ) t1 " +
             ") t2 ON t1.id = t2.id " +
@@ -164,9 +171,11 @@ public interface DaPingMapper {
             "    SELECT (SELECT 1) AS id, SUM(init_fish_spec * fish_num / 1000) AS initFishWeight " +
             "    FROM zk_pond_fish zpf WHERE 1=1 " +
             DeptSqlFragments.AND_DEPT_ID_IN +
+            DeptSqlFragments.AND_WORKSHOP_ID +
             ") t3 ON t1.id = t3.id " +
             "LIMIT 1</script>")
-    FeedCoefficientVO selectFeedCoefficient(@Param("deptIds") List<Long> deptIds);
+    FeedCoefficientVO selectFeedCoefficient(@Param("deptIds") List<Long> deptIds,
+                                            @Param("workshopId") Long workshopId);
 
     /** 水质页关注的固定 metric_id（精确匹配，避免 70 万行 LIKE 全表扫描） */
     String WATER_METRIC_IDS = "'do_temp_1','do_oxygen_1','ph_ph_1','do_nh4_1'," +

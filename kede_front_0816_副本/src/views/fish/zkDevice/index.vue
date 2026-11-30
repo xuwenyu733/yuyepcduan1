@@ -402,21 +402,20 @@ export default {
       return item;
     },
     getWorkshopList() {
-      let shopTemp = [];
-      let systemTemp = [];
-      this.pondList.forEach((item, index) => {
-        if(!shopTemp.includes(item.workshopId)) {
-          this.workshopList.push(item);
+      const shopTemp = [];
+      const systemTemp = [];
+      this.workshopList = [];
+      this.systemList = [];
+      (this.pondList || []).forEach((item) => {
+        if (item.workshopId != null && !shopTemp.includes(item.workshopId)) {
           shopTemp.push(item.workshopId);
+          this.workshopList.push(item);
         }
-        const systemKey = item.pondSystemId != null ? ('s:' + item.pondSystemId) : ('n:' + item.pondNum);
-        if(!systemTemp.includes(systemKey)) {
+        if (item.pondNum != null && item.pondNum !== '' && !systemTemp.includes(item.pondNum)) {
+          systemTemp.push(item.pondNum);
           this.systemList.push(item);
-          systemTemp.push(systemKey);
         }
-      })
-      // console.log(`workshopList====================>${JSON.stringify(this.workshopList)}`);
-      // console.log(`systemList====================>${JSON.stringify(this.systemList)}`);
+      });
     },
     toDetail(currItem) {
       console.log(`currItem=============>${JSON.stringify(currItem)}`);

@@ -30,8 +30,8 @@ const TTL_MS = 5 * 60 * 1000
 const STALE_TTL_MS = 30 * 60 * 1000
 /** localStorage 冷启动兜底（跨刷新仍可立刻填车间下拉） */
 const LOCAL_TTL_MS = 24 * 60 * 60 * 1000
-const STORAGE_KEY = 'kede:sharedSiteOptions:v4'
-const LOCAL_STORAGE_KEY = 'kede:sharedSiteOptions:v4:local'
+const STORAGE_KEY = 'kede:sharedSiteOptions:v5'
+const LOCAL_STORAGE_KEY = 'kede:sharedSiteOptions:v5:local'
 let _cache = { data: null, at: 0, includePonds: true, deptId: null }
 /** @type {Map<string, Promise<object>>} */
 const _inflightByKey = new Map()
@@ -516,18 +516,34 @@ export function buildSiteOptionsFromProduction(payload) {
   workshopOptions.sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-CN'))
 
   const systemOptions = []
+  const seenSystemKeys = new Set()
   systemsRaw.forEach((s) => {
     if (!s || s.id == null) return
+    // 软删行（后端偶发未过滤）与「把池名写成系统名」的脏数据不进系统下拉
+    if (s.deleted === true || s.deleted === 1 || s.deleted === '1') return
     const label = String(s.systemName || s.pondSystemName || s.name || '').trim()
     if (!label) return
+    if (/^\d+号池$/.test(label) || /^网箱\d+$/.test(label)) return
     const value = String(s.id)
     const workshopId = s.workshopId != null ? String(s.workshopId) : ''
-    const workshopName = String(s.workshopName || (workshopById.get(workshopId) && workshopById.get(workshopId).label) || '').trim()
+    // 展示名优先车间登记表，避免存塘冗余名（如「三文鱼车间」）与基地管理不一致
+    const workshopName = String(
+      (workshopById.get(workshopId) && workshopById.get(workshopId).label) ||
+      s.workshopName ||
+      ''
+    ).trim()
+    const systemNum = String(s.systemNum || s.pondNum || '').trim()
+    // 同车间同名只留一条，避免「4号池(大西洋鲑车间)」双条
+    const dedupeKey = workshopId + '::' + label.toLowerCase()
+    if (seenSystemKeys.has(dedupeKey)) return
+    seenSystemKeys.add(dedupeKey)
     systemOptions.push({
       value,
       label,
       name: label,
       id: s.id,
+      systemNum,
+      pondNum: systemNum,
       workshopValue: workshopId,
       workshopId: s.workshopId,
       workshopName
@@ -586,6 +602,8 @@ export function buildSiteOptionsFromProduction(payload) {
       systemValue: systemId,
       workshopName,
       systemName,
+      pondNum: p.pondNum != null ? String(p.pondNum) : '',
+      pondName: pondName || code,
       id: p.id
     })
   })

@@ -1148,10 +1148,12 @@ export default {
 <style scoped lang="scss">
 /* 深色主题全局变量与基础样式 */
 .fcr-dashboard {
-  min-height: calc(100vh - 84px);
+  /* AppMain 已固定视口高度；勿再 min-height:100vh，否则底部会空滚 */
+  min-height: 0;
+  height: auto;
   background: #020617; /* 极深蓝/黑背景 */
   color: #e2e8f0;
-  padding-bottom: 20px;
+  padding-bottom: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 

@@ -444,8 +444,9 @@ export default {
 
 <style scoped>
 .stock-model4 {
-  min-height: calc(100vh - 84px);
-  padding: 24px 20px 48px;
+  min-height: 0;
+  height: auto;
+  padding: 24px 20px 20px;
   position: relative;
   overflow-x: hidden;
   background: linear-gradient(135deg, #E6F7FF 0%, #B3E0FF 120%);

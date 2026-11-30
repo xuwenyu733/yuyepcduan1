@@ -313,10 +313,11 @@ export default {
 
 <style scoped lang="scss">
 .examine-page {
-  min-height: calc(100vh - 84px);
+  min-height: 0;
+  height: auto;
   background: #020617;
   color: #e2e8f0;
-  padding-bottom: 20px;
+  padding-bottom: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 

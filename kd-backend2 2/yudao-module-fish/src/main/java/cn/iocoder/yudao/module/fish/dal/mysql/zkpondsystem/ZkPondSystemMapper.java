@@ -20,7 +20,9 @@ import cn.iocoder.yudao.module.fish.controller.admin.zkpondsystem.vo.*;
 public interface ZkPondSystemMapper extends BaseMapperX<ZkPondSystemDO> {
 
     default PageResult<ZkPondSystemDO> selectPage(ZkPondSystemPageReqVO reqVO) {
+        // BaseDO.@TableLogic 已注释，须显式排除软删；否则已删的「1号池」等脏数据会进筛选下拉
         LambdaQueryWrapperX<ZkPondSystemDO> zkPondSystemDOLambdaQueryWrapperX = new LambdaQueryWrapperX<ZkPondSystemDO>()
+                .eq(ZkPondSystemDO::getDeleted, false)
                 .eqIfPresent(ZkPondSystemDO::getSystemNum, reqVO.getSystemNum())
                 .likeIfPresent(ZkPondSystemDO::getSystemName, reqVO.getSystemName())
                 .likeIfPresent(ZkPondSystemDO::getWorkshopName, reqVO.getWorkshopName())
@@ -36,6 +38,7 @@ public interface ZkPondSystemMapper extends BaseMapperX<ZkPondSystemDO> {
 
     default List<ZkPondSystemDO> selectList(ZkPondSystemExportReqVO reqVO) {
         return selectList(new LambdaQueryWrapperX<ZkPondSystemDO>()
+                .eq(ZkPondSystemDO::getDeleted, false)
                 .eqIfPresent(ZkPondSystemDO::getSystemNum, reqVO.getSystemNum())
                 .likeIfPresent(ZkPondSystemDO::getSystemName, reqVO.getSystemName())
                 .likeIfPresent(ZkPondSystemDO::getWorkshopName, reqVO.getWorkshopName())

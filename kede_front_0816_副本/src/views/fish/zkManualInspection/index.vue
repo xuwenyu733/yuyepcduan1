@@ -344,18 +344,20 @@ export default {
       })
     },
     getWorkshopList() {
-      let shopTemp = [];
-      let systemTemp = [];
-      this.pondList.forEach((item, index) => {
-        if(!shopTemp.includes(item.workshopId)) {
+      const shopTemp = [];
+      const systemTemp = [];
+      this.workshopList = [];
+      this.systemList = [];
+      (this.pondList || []).forEach((item) => {
+        if (item.workshopId != null && !shopTemp.includes(item.workshopId)) {
+          shopTemp.push(item.workshopId);
           this.workshopList.push(item);
         }
-        if(!systemTemp.includes(item.pondNum)) {
+        if (item.pondNum != null && item.pondNum !== '' && !systemTemp.includes(item.pondNum)) {
+          systemTemp.push(item.pondNum);
           this.systemList.push(item);
         }
-      })
-      // console.log(`workshopList====================>${JSON.stringify(this.workshopList)}`);
-      // console.log(`systemList====================>${JSON.stringify(this.systemList)}`);
+      });
     },
     /** 表单重置 */
     reset() {

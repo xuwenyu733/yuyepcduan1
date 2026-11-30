@@ -73,9 +73,11 @@ export function resolveWorkshopScope(raw, siteOptions, workshopRegistry) {
       const num = parseWorkshopNum(found.value) != null
         ? parseWorkshopNum(found.value)
         : parseWorkshopNum(found.label)
+      const idRaw = found.id != null ? found.id : found.value
+      const idNum = Number(idRaw)
       return {
         raw: value,
-        id: null,
+        id: Number.isFinite(idNum) && idNum > 0 ? idNum : null,
         num,
         label: found.label,
         names: uniqNames([found.label, found.value, formatWorkshop(found.value), num != null ? '车间' + num : ''])

@@ -93,7 +93,8 @@ $teal: #54907a;
 $teal-border: rgba(84, 144, 122, 0.35);
 
 .oa-attendance-container {
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   background: #0a1520;
   padding: 20px;
 

@@ -2153,8 +2153,7 @@ textarea { -webkit-overflow-scrolling: touch; }
   flex-direction: column;
   gap: 12px;
   width: 100%;
-  min-height: calc(100vh - 32px);
-  min-height: calc(100dvh - 32px);
+  min-height: 0;
   height: auto;
   overflow: visible;
 }

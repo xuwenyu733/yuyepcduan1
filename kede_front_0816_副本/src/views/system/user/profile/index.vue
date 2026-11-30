@@ -149,7 +149,8 @@ export default {
 <style lang="scss" scoped>
 .profile-container {
   padding: 20px;
-  min-height: calc(100vh - 84px);
+  min-height: 0;
+  height: auto;
 }
 
 /* 顶部用户横幅 */

@@ -1118,7 +1118,7 @@ export default {
 .border-gray-700 { border-color: #374151; }
 
 /* Layout & Typography */
-.min-h-screen { min-height: 100vh; }
+.min-h-screen { min-height: 0; }
 .container { max-width: 100%; margin: 0 auto; }
 .px-4 { padding-left: 1rem; padding-right: 1rem; }
 .py-6 { padding-top: 1.5rem; padding-bottom: 1.5rem; }

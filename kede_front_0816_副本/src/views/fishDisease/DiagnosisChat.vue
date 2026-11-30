@@ -1403,7 +1403,8 @@ export default {
 
 <style scoped>
 .diagnosis-page {
-  min-height: 100vh;
+  min-height: 0;
+  height: auto;
   background: #0a1520;
   display: flex;
   flex-direction: column;
