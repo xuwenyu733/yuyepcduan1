@@ -102,7 +102,7 @@
           </div>
         </div>
 
-        <!-- AI报警监控 -->
+        <!-- AI报警监控：与系统总览同源 zk_device_alarm（loadOverviewAlerts） -->
         <div class="card alert-card flex-1">
           <div class="card-header space-between">
             <div class="flex-align">
@@ -111,7 +111,12 @@
               </div>
               <h2>AI报警监控</h2>
             </div>
-            <span class="alert-count">{{ filteredAlerts.length }}条异常</span>
+            <span
+              class="alert-count alert-detail-link"
+              role="button"
+              title="查看 AI 报警监控详情"
+              @click.stop="toPage('/alert_monitor')"
+            >{{ filteredAlerts.length }}条 · 详情</span>
           </div>
           <div class="filter-btns">
             <button @click="setAlertFilter('all')" :class="['filter-btn', alertFilter === 'all' ? 'active' : '']">全部</button>
@@ -122,18 +127,26 @@
           </div>
           <div class="scroll-container">
             <div class="animate-scroll" :style="{ animationDuration: alertScrollDuration }">
-              <div v-for="(alert, index) in filteredAlerts" :key="index" class="alert-item">
+              <div
+                v-for="(alert, index) in filteredAlerts"
+                :key="alert.id != null ? alert.id : index"
+                class="alert-item"
+                role="button"
+                title="点击前往 AI 报警监控处理该报警"
+                @click.stop="openOverviewAlert(alert)"
+              >
                 <svg v-if="alert.category === 'fish'" class="icon text-red" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 12c.94-3.46 4.94-6 8.5-6 3.56 0 6.06 2.54 7 6-.94 3.47-3.44 6-7 6s-7.56-2.53-8.5-6Z"></path><path d="M18 12v.01"></path><path d="M11.52 17c-2.08 1.56-4.96 1.83-7.52.5-2.56-1.33-4-4.5-4-7.5 0-3 1.44-6.17 4-7.5 2.56-1.33 5.44-1.06 7.52.5"></path></svg>
                 <svg v-else-if="alert.category === 'water'" class="icon text-red" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
                 <svg v-else-if="alert.category === 'equipment'" class="icon text-red" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg>
                 <svg v-else-if="alert.category === 'human'" class="icon text-red" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
 
                 <div class="alert-content">
-                  <p class="title">{{ alert.title }}</p>
-                  <p class="msg">{{ alert.message }}</p>
-                  <p class="sug">{{ alert.suggestion }} | {{ alert.time }}</p>
+                  <p class="title">{{ formatAlertTitle(alert.title) }}</p>
+                  <p class="msg">{{ formatAlertMessage(alert.message) }}</p>
+                  <p class="sug">{{ alert.suggestion }}<template v-if="alert.time"> | {{ alert.time }}</template></p>
                 </div>
               </div>
+              <div v-if="!filteredAlerts.length" class="alert-empty">暂无报警</div>
             </div>
           </div>
         </div>
@@ -274,8 +287,8 @@ import * as echarts from 'echarts';
 import IndexDaping1Son from '@/views/index_daping1_son.vue';
 import * as ZkBreedSpeciesApi from '@/api/fish/zkbreedspecies';
 import * as ZkAnnualCapacityPlanApi from '@/api/fish/zkannualcapacityplan';
-import * as ZkDeviceAlarmApi from '@/api/fish/zkDeviceAlarm';
 import { getZkBiologyCapitalPage } from "@/api/fish/zkBiologyCapital";
+import { loadOverviewAlerts, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared';
 
 export default {
   name: "IndexDaping1",
@@ -435,13 +448,34 @@ export default {
       if (!target || target === 0) return 0;
       return (current / target * 100).toFixed(1);
     },
-    /** 获取报警列表 */
+    formatAlertTitle(title) {
+      return formatAlarmTitleForDisplay(title);
+    },
+    formatAlertMessage(msg) {
+      return formatAlarmContentForDisplay(msg);
+    },
+    openOverviewAlert(alert) {
+      if (!alert) {
+        this.toPage('/alert_monitor');
+        return;
+      }
+      const query = { action: 'handle' };
+      if (alert.id != null && alert.id !== '') query.alarmId = String(alert.id);
+      if (alert.alarm_code) query.alarmCode = String(alert.alarm_code);
+      const rawTitle = alert.rawTitle || String(alert.title || '').replace(/^【[^】]*】/, '').trim();
+      if (rawTitle) query.title = rawTitle;
+      const cat = alert.detailCategory || alert.category;
+      if (cat) query.category = String(cat);
+      this.$router.push({ path: '/alert_monitor', query }).catch(() => {});
+    },
+    /** 获取报警列表（与系统总览同源） */
     async getAlarmList() {
       try {
-        const res = await ZkDeviceAlarmApi.getZkDeviceAlarmDashboardList();
-        this.abnormalAlerts = res.data;
+        const { alerts } = await loadOverviewAlerts();
+        this.abnormalAlerts = alerts || [];
       } catch (error) {
         console.error('获取报警列表失败:', error);
+        this.abnormalAlerts = [];
       }
     },
     /** 获取成本统计数据：取有金额的最新记录，避免取到全 0 的旧行导致饼图空白 */
@@ -965,6 +999,12 @@ export default {
         }
 
         .alert-count { color: #fca5a5; font-size: 1rem; font-weight: 600; }
+        .alert-detail-link {
+          cursor: pointer;
+          text-decoration: underline;
+          text-underline-offset: 2px;
+          &:hover { color: #fecaca; }
+        }
 
         .filter-btns {
           display: flex;
@@ -1004,6 +1044,7 @@ export default {
               display: flex;
               align-items: flex-start;
               gap: 0.75rem;
+              cursor: pointer;
 
               .icon { width: 1.25rem; height: 1.25rem; margin-top: 0.125rem; }
               .text-red { color: #f87171; }
@@ -1014,6 +1055,13 @@ export default {
                 .msg { color: white; font-size: 1rem; margin-bottom: 0.125rem; }
                 .sug { color: #fecaca; font-size: 1rem; }
               }
+            }
+            .alert-empty {
+              opacity: 0.55;
+              padding: 0.75rem;
+              font-size: 0.95rem;
+              color: #fecaca;
+              text-align: center;
             }
           }
         }

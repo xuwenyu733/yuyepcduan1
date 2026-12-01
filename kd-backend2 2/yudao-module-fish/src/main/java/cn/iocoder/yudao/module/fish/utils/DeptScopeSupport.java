@@ -17,11 +17,13 @@ import java.util.regex.Pattern;
 /**
  * 解析「请求 deptId 或登录用户归属部门」并展开为 本部门 + 子部门。
  * <p>
- * 无归属部门时：仅平台超管返回 {@code null}（不加部门过滤）；
+ * 无归属部门时：仅平台全站角色返回 {@code null}（不加部门过滤）；
  * 普通用户返回 {@link #DENIED_DEPT_IDS}，SQL 的 {@code dept_id IN (-1)} 结果为空，禁止串看全站。
  * <p>
- * 请求参数 {@code deptId}：平台超管可指定任意部门；普通用户仅当目标部门落在本人部门子树内才放行，
+ * 请求参数 {@code deptId}：全站角色可指定任意部门；普通用户仅当目标部门落在本人部门子树内才放行，
  * 否则强制回落登录部门（防止构造 ?deptId= 越权读他部门）。
+ * <p>
+ * 全站角色含超管与 {@code kede_caiwu}（科德财务），保证总览/报警与 admin 同口径。
  */
 @Component
 public class DeptScopeSupport {
@@ -31,8 +33,11 @@ public class DeptScopeSupport {
     /** 不可变哨兵；对外 resolve 一律拷贝为 ArrayList，避免 QueryUtil 按 ArrayList 强转崩溃 */
     public static final List<Long> DENIED_DEPT_IDS = Collections.singletonList(DENIED_DEPT_ID);
 
+    /**
+     * 全站可读角色：超管 + 科德财务（审批/总览需与 admin 同口径，避免 dept 过滤丢 null 部门数据）。
+     */
     private static final Pattern PLATFORM_ROLE = Pattern.compile(
-            "^(admin|super_admin|super_administrator|tenant_admin|ke_admin)$",
+            "^(admin|super_admin|super_administrator|tenant_admin|ke_admin|kede_caiwu)$",
             Pattern.CASE_INSENSITIVE);
 
     @Resource

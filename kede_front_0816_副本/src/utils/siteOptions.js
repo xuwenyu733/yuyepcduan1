@@ -41,7 +41,8 @@ let _pondListCache = { list: null, at: 0, deptId: null }
 const _pondListInflight = new Map()
 
 /** 仅真超管可按「无部门 = 平台级」放行全站；空部门普通用户不得放行 */
-const PLATFORM_UNSCOPED_ROLE_RE = /^(admin|super_admin|super_administrator|tenant_admin|ke_admin)$/i
+// 科德财务与超管同口径看全站总览/报警（不注入 deptId，避免与 admin 数据不一致）
+const PLATFORM_UNSCOPED_ROLE_RE = /^(admin|super_admin|super_administrator|tenant_admin|ke_admin|kede_caiwu)$/i
 
 /**
  * 当前登录用户归属部门（用户管理「归属部门」），与登录态 USER_INFO_KEY.deptId 一致

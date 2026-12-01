@@ -91,6 +91,7 @@ public class DaPingController {
     @Operation(summary = "系统总览大屏-渔况智览6模块数据")
     @Parameter(name = "deptId", description = "归属部门（本部门+子部门）；不传则取登录用户部门", required = false)
     @Parameter(name = "workshopId", description = "车间 id；车间数控等场景按车间收窄，与详情页口径一致", required = false)
+    @DataPermission(enable = false) // 部门范围仅走 DeptScopeSupport；避免财务 data_scope 与超管总览口径不一致
     public CommonResult<DaPingOverview3RespVO> getOverview3(
             @RequestParam(value = "deptId", required = false) Long deptId,
             @RequestParam(value = "workshopId", required = false) Long workshopId) {
@@ -119,6 +120,7 @@ public class DaPingController {
     @Operation(summary = "大屏监控面板：水质/设备/故障/费用（来自库表）")
     @Parameter(name = "scene", description = "场景：all|device|water；device 跳过全部水质查询以加速设备页", example = "device")
     @Parameter(name = "deptId", description = "归属部门（本部门+子部门）；不传则取登录用户部门", required = false)
+    @DataPermission(enable = false) // 与 getOverview3 同：超管/财务总览设备水质同口径
     public CommonResult<DaPingOverviewMonitorRespVO> getOverviewMonitor(
             @RequestParam(value = "scene", required = false, defaultValue = "all") String scene,
             @RequestParam(value = "deptId", required = false) Long deptId) {
@@ -156,6 +158,7 @@ public class DaPingController {
     @GetMapping("/getDeviceMonitorLive")
     @Operation(summary = "设备监控轻量接口：设备/能耗/面板（跳过水质查询以加速）")
     @Parameter(name = "deptId", description = "归属部门（本部门+子部门）；不传则取登录用户部门", required = false)
+    @DataPermission(enable = false)
     public CommonResult<DaPingOverviewMonitorRespVO> getDeviceMonitorLive(
             @RequestParam(value = "deptId", required = false) Long deptId) {
         return getOverviewMonitor("device", deptId);
@@ -352,6 +355,7 @@ public class DaPingController {
     @GetMapping("/getWaterQualityLive")
     @Operation(summary = "水质专题轻量接口：仅最新指标+24h趋势（加快水质页加载）")
     @Parameter(name = "deptId", description = "归属部门（本部门+子部门）；不传则取登录用户部门", required = false)
+    @DataPermission(enable = false)
     public CommonResult<DaPingOverviewMonitorRespVO> getWaterQualityLive(
             @RequestParam(value = "deptId", required = false) Long deptId) {
         List<Long> deptIds = deptScopeSupport.resolveDeptIds(deptId);

@@ -52,6 +52,13 @@ public class ZkDeviceAlarmServiceImpl implements ZkDeviceAlarmService {
     public Long createZkDeviceAlarm(ZkDeviceAlarmCreateReqVO createReqVO) {
         // 插入
         ZkDeviceAlarmDO zkDeviceAlarm = BeanUtils.toBean(createReqVO, ZkDeviceAlarmDO.class);
+        // 未带部门时回填登录用户归属部门，避免总览按 dept 过滤时丢记录
+        if (zkDeviceAlarm.getDeptId() == null || zkDeviceAlarm.getDeptId() <= 0) {
+            Long loginDeptId = deptScopeSupport.resolveLoginDeptId();
+            if (loginDeptId != null && loginDeptId > 0) {
+                zkDeviceAlarm.setDeptId(loginDeptId);
+            }
+        }
         zkDeviceAlarmMapper.insert(zkDeviceAlarm);
         
         // 通过WebSocket推送告警信息到前端
