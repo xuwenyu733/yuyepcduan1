@@ -60,16 +60,28 @@ public class AdminUserRespDTO {
 
     private String roleCodes;
 
+    /**
+     * 是否按「部门范围」检索。按逗号拆分后精确匹配角色码，避免 {@code super_admin} 被 {@code contains("admin")} 误伤。
+     * 超管返回 false：不走部门收窄（全量由调用方 / QueryUtil2 单独放行）。
+     */
     public Boolean userDeptIdsSearch() {
-        if(StringUtil.isEmpty(roleCodes))
+        if (StringUtil.isEmpty(roleCodes)) {
             return false;
-        if(this.getRoleCodes().contains("fzr"))
-            return true;
-        if(this.getRoleCodes().contains("admin") || this.getRoleCodes().contains("负责人") ||
-                this.getRoleCodes().contains("财务")) {
-            return true;
         }
-        return false;
+        java.util.Set<String> codeSet = java.util.Arrays.stream(roleCodes.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(java.util.stream.Collectors.toSet());
+        if (codeSet.contains("super_admin")) {
+            return false;
+        }
+        return codeSet.contains("fzr")
+                || codeSet.contains("admin")
+                || codeSet.contains("ke_admin")
+                || codeSet.contains("负责人")
+                || codeSet.contains("财务")
+                || codeSet.contains("kede_caiwu")
+                || codeSet.contains("kede_group_leader");
     }
 
 }

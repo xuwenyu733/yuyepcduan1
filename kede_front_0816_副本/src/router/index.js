@@ -526,7 +526,8 @@ export const constantRoutes = [
       path: 'process-instance/detail',
       component: (resolve) => require(['@/views/bpm/processInstance/detail'], resolve),
       name: 'BpmProcessInstanceDetail',
-      meta: { title: '流程详情', activeMenu: '/bpm/task/my' }
+      // noSearch：顶栏搜索打开会丢 ?id=，导致空白「申请信息【】」
+      meta: { title: '流程详情', activeMenu: '/bpm/task/my', noCache: true, noSearch: true }
     }
     ]
   },

@@ -112,17 +112,19 @@ public interface ZkBiologicalAssetMapper extends BaseMapperX<ZkBiologicalAssetDO
             "            0) / 1000) AS row_weight,\n" +
             "        CAST(sdd.remark AS DECIMAL(10,2)) AS unit_price\n" +
             "    FROM zk_pond_fish_type zpft\n" +
-            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id\n" +
+            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id AND zp.deleted = b'0'\n" +
             "    LEFT JOIN system_dict_data sdd ON CONVERT(sdd.value USING utf8mb4) = CONVERT(zpft.fish_type USING utf8mb4)\n" +
             "        AND sdd.dict_type = 'zk_pond_fish_types' AND sdd.deleted = b'0'\n" +
             "    WHERE zpft.deleted = b'0'\n" +
             "      AND zpft.static_year = #{staticYear}\n" +
             "      AND zpft.static_month = #{staticMonth}\n" +
             "      AND zpft.static_day = #{staticDay}\n" +
+            "      <if test='deptIds != null and deptIds.size() &gt; 0'>\n" +
             "      AND zp.dept_id IN \n" +
             "      <foreach collection='deptIds' item='deptId' open='(' separator=',' close=')'>\n" +
             "          #{deptId}\n" +
             "      </foreach>\n" +
+            "      </if>\n" +
             ") snap" +
             "</script>")
     TotalAssets selectTotalAssets(@Param("deptIds") List<Long> deptIds,
@@ -135,15 +137,17 @@ public interface ZkBiologicalAssetMapper extends BaseMapperX<ZkBiologicalAssetDO
             "FROM (" +
             "    SELECT zpft.fish_type, SUM(zpft.fish_num) AS fish_num " +
             "    FROM zk_pond_fish_type zpft " +
-            "    LEFT JOIN zk_pond zp ON zp.id = zpft.pond_id " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id AND zp.deleted = b'0' " +
             "    WHERE zpft.deleted = b'0' " +
             "      AND zpft.static_year = #{staticYear} " +
             "      AND zpft.static_month = #{staticMonth} " +
             "      AND zpft.static_day = #{staticDay} " +
+            "      <if test='deptIds != null and deptIds.size() &gt; 0'>" +
             "      AND zp.dept_id IN " +
             "      <foreach collection='deptIds' item='deptId' open='(' separator=',' close=')'>" +
             "        #{deptId}" +
             "      </foreach>" +
+            "      </if>" +
             "    GROUP BY zpft.fish_type" +
             ") t1 " +
             "LEFT JOIN system_dict_data sdd " +
@@ -192,13 +196,16 @@ public interface ZkBiologicalAssetMapper extends BaseMapperX<ZkBiologicalAssetDO
             "      AND zpft.static_day = #{staticDay}\n" +
             "    GROUP BY zpft.pond_id\n" +
             ") snap\n" +
-            "INNER JOIN zk_pond zp ON zp.id = snap.pond_id\n" +
+            "INNER JOIN zk_pond zp ON zp.id = snap.pond_id AND zp.deleted = b'0'\n" +
             "LEFT JOIN system_dict_data sdd ON CONVERT(snap.fish_types USING utf8mb4) = CONVERT(sdd.`value` USING utf8mb4)\n" +
             "    AND sdd.`dict_type` = 'zk_pond_fish_types' AND sdd.deleted = b'0'\n" +
-            "WHERE zp.dept_id IN \n" +
+            "WHERE zp.deleted = b'0'\n" +
+            "<if test='deptIds != null and deptIds.size() &gt; 0'>\n" +
+            "  AND zp.dept_id IN \n" +
             "<foreach collection='deptIds' item='deptId' open='(' separator=',' close=')'>\n" +
             "    #{deptId}\n" +
-            "</foreach>" +
+            "</foreach>\n" +
+            "</if>" +
             "</script>")
     List<PondProductivity> selectPondProductivity(@Param("deptIds") List<Long> deptIds,
                                                   @Param("staticYear") Integer staticYear,

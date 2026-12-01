@@ -94,13 +94,27 @@ public class DeptScopeSupport {
 
     /**
      * @return 本部门+子部门 id 列表（可变 ArrayList）；
-     *         平台超管且无部门时返回 {@code null}（不加过滤）；
+     *         平台超管未指定 deptId 时返回 {@code null}（不加过滤，可看苏家屯等全站）；
+     *         平台超管指定了 deptId 时按该部门子树收窄；
      *         普通用户无部门时返回 {@link #DENIED_DEPT_IDS} 的拷贝（查空）
      */
     public List<Long> resolveDeptIds(Long requestDeptId) {
+        // 超管默认全量；仅当显式传 deptId 时才按子树过滤（避免挂在 101 下只能看北京）
+        if (isLoginUserPlatformUnscopedAdmin()) {
+            if (requestDeptId == null || requestDeptId <= 0) {
+                return null;
+            }
+            List<Long> ids = baseDeptService.getSubDeptIds(requestDeptId);
+            if (ids == null || ids.isEmpty()) {
+                List<Long> single = new ArrayList<>(1);
+                single.add(requestDeptId);
+                return single;
+            }
+            return new ArrayList<>(ids);
+        }
         Long deptId = resolveRequestOrLoginDeptId(requestDeptId);
         if (deptId == null || deptId <= 0) {
-            return isLoginUserPlatformUnscopedAdmin() ? null : new ArrayList<>(DENIED_DEPT_IDS);
+            return new ArrayList<>(DENIED_DEPT_IDS);
         }
         List<Long> ids = baseDeptService.getSubDeptIds(deptId);
         if (ids == null || ids.isEmpty()) {

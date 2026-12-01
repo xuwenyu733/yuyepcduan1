@@ -14,7 +14,21 @@ const mutations = {
     )
   },
   ADD_VISITED_VIEW: (state, view) => {
-    if (state.visitedViews.some(v => v.path === view.path)) return
+    const existing = state.visitedViews.find(v => v.path === view.path)
+    if (existing) {
+      const nextQuery = (view && view.query) || {}
+      const prevQuery = (existing && existing.query) || {}
+      // 同 path 不同 query（如流程详情 ?id=）要更新；但无 id 的裸路由不要覆盖已有 id
+      const nextId = nextQuery.id || nextQuery.processInstanceId || nextQuery.processId
+      const prevId = prevQuery.id || prevQuery.processInstanceId || prevQuery.processId
+      if (!nextId && prevId) {
+        return
+      }
+      Object.assign(existing, view, {
+        title: (view.meta && view.meta.title) || existing.title || 'no-name'
+      })
+      return
+    }
     state.visitedViews.push(
       Object.assign({}, view, {
         title: view.meta.title || 'no-name'
@@ -68,9 +82,18 @@ const mutations = {
     state.cachedViews = []
   },
   UPDATE_VISITED_VIEW: (state, view) => {
-    for (let v of state.visitedViews) {
-      if (v.path === view.path) {
-        v = Object.assign(v, view)
+    for (let i = 0; i < state.visitedViews.length; i++) {
+      if (state.visitedViews[i].path === view.path) {
+        const prev = state.visitedViews[i]
+        const nextQuery = (view && view.query) || {}
+        const prevQuery = (prev && prev.query) || {}
+        const nextId = nextQuery.id || nextQuery.processInstanceId || nextQuery.processId
+        const prevId = prevQuery.id || prevQuery.processInstanceId || prevQuery.processId
+        // 裸详情页不要把标签里已保存的 id 抹掉
+        if (!nextId && prevId) {
+          break
+        }
+        state.visitedViews[i] = Object.assign({}, prev, view)
         break
       }
     }

@@ -121,7 +121,8 @@ export default {
         if (router.meta && router.meta.title) {
           data.title = [...data.title, router.meta.title]
           // 默认跳过 hidden；标记 meta.searchable 的隐藏页仍可被顶部搜索找到（如车间数控）
-          const allowSearch = !router.hidden || router.meta.searchable === true
+          // meta.noSearch：依赖 query（如流程详情 ?id=）的页面禁止搜到，避免打开空白页
+          const allowSearch = (!router.hidden || router.meta.searchable === true) && router.meta.noSearch !== true
           if (allowSearch && router.redirect !== 'noRedirect' && !pathSeen.has(data.path)) {
             pathSeen.add(data.path)
             res.push(data)

@@ -4,9 +4,9 @@
       <router-link
           v-for="tag in visitedViews"
           ref="tag"
-          :key="tag.path"
+          :key="tag.fullPath || tag.path"
           :class="isActive(tag)?'active':''"
-          :to="{ path: tag.path, query: tag.query, fullPath: tag.fullPath }"
+          :to="tag.fullPath || { path: tag.path, query: tag.query }"
           tag="span"
           class="tags-view-item"
           :style="activeStyle(tag)"
@@ -144,10 +144,15 @@ export default {
       const tags = this.$refs.tag
       this.$nextTick(() => {
         for (const tag of tags) {
-          if (tag.to.path === this.$route.path) {
+          const to = tag.to
+          const toPath = typeof to === 'string' ? to.split('?')[0] : (to && to.path)
+          const toFullPath = typeof to === 'string' ? to : (to && to.fullPath)
+          if (toPath === this.$route.path) {
             this.$refs.scrollPane.moveToTarget(tag)
-            // when query is different then update
-            if (tag.to.fullPath !== this.$route.fullPath) {
+            // query 不同才更新；当前路由丢掉 id 时不要反写标签
+            const curId = (this.$route.query && (this.$route.query.id || this.$route.query.processInstanceId)) || ''
+            const tagHasId = !!(toFullPath && /[?&](id|processInstanceId)=/.test(toFullPath))
+            if (toFullPath !== this.$route.fullPath && (curId || !tagHasId)) {
               this.$store.dispatch('tagsView/updateVisitedView', this.$route)
             }
             break

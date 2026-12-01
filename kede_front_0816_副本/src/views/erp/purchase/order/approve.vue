@@ -249,7 +249,8 @@ export default {
     // console.log(this.taskId, this.businessKey)
     // alert(this.taskKey)
     if (!this.businessKey) {
-      this.$message.error('未传递 id 参数，无法查看流程信息');
+      // 作为流程详情子表单时依赖父页传入 businessKey；为空时勿误导成「流程 id」缺失
+      this.$message.error('未传递业务单号，无法查看采购申请详情');
       return;
     }
     await this.getSupplierList();

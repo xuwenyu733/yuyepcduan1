@@ -63,6 +63,11 @@ public class SmsSendServiceImpl implements SmsSendService {
                 mobile = user.getMobile();
             }
         }
+        // 按用户发通知时手机号可缺省：跳过短信，避免阻断审批/任务流转
+        if (StrUtil.isEmpty(mobile)) {
+            log.warn("[sendSingleSmsToAdmin][userId({}) templateCode({}) 手机号为空，跳过短信]", userId, templateCode);
+            return null;
+        }
         // 执行发送
         return sendSingleSms(mobile, userId, UserTypeEnum.ADMIN.getValue(), templateCode, templateParams);
     }
@@ -72,6 +77,10 @@ public class SmsSendServiceImpl implements SmsSendService {
         // 如果 mobile 为空，则加载用户编号对应的手机号
         if (StrUtil.isEmpty(mobile)) {
             mobile = memberService.getMemberUserMobile(userId);
+        }
+        if (StrUtil.isEmpty(mobile)) {
+            log.warn("[sendSingleSmsToMember][userId({}) templateCode({}) 手机号为空，跳过短信]", userId, templateCode);
+            return null;
         }
         // 执行发送
         return sendSingleSms(mobile, userId, UserTypeEnum.MEMBER.getValue(), templateCode, templateParams);

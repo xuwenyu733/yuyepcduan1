@@ -244,20 +244,66 @@ export default {
     };
   },
   created() {
-    this.id = this.$route.query.id;
-    if (!this.id) {
-      this.$message.error('未传递 id 参数，无法查看流程信息');
-      return;
-    }
-    this.getDetail();
-
-    // 获得用户列表
     this.userOptions = [];
     listSimpleUsers().then(response => {
       this.userOptions.push(...response.data);
     });
+    this.initFromRoute();
+  },
+  watch: {
+    // 标签页同组件复用时，query.id 变化需重新拉详情
+    '$route'(to) {
+      if (!to || to.name !== 'BpmProcessInstanceDetail') return;
+      const nextId = this.resolveProcessInstanceId(to.query || {}, to.fullPath);
+      if (nextId && nextId !== this.id) {
+        this.initFromRoute();
+      } else if (!nextId && this.id) {
+        // 点到无 id 的旧标签：用已保存的 id 纠正地址，避免空白页
+        this.$router.replace({
+          name: 'BpmProcessInstanceDetail',
+          query: { ...(to.query || {}), id: this.id }
+        }).catch(() => {});
+      }
+    }
   },
   methods: {
+    /** 从 query / fullPath / 会话缓存解析流程实例 id */
+    resolveProcessInstanceId(query, fullPath) {
+      const q = query || {};
+      let id = q.id || q.processInstanceId || q.processId || '';
+      if (!id && fullPath) {
+        const m = String(fullPath).match(/[?&](?:id|processInstanceId|processId)=([^&]+)/);
+        if (m) {
+          try { id = decodeURIComponent(m[1]); } catch (e) { id = m[1]; }
+        }
+      }
+      if (!id && typeof sessionStorage !== 'undefined') {
+        id = sessionStorage.getItem('bpm:lastProcessInstanceId') || '';
+      }
+      return id || '';
+    },
+    initFromRoute() {
+      this.id = this.resolveProcessInstanceId(this.$route.query, this.$route.fullPath);
+      if (!this.id) {
+        this.processInstance = {};
+        this.tasks = [];
+        this.runningTasks = [];
+        this.processInstanceLoading = false;
+        this.tasksLoad = false;
+        this.$message.error('未传递流程编号，请从「我的待办 / 已办 / 业务单」进入流程详情');
+        return;
+      }
+      if (this.$route.query.id !== this.id) {
+        this.$router.replace({
+          name: 'BpmProcessInstanceDetail',
+          query: { ...(this.$route.query || {}), id: this.id }
+        }).catch(() => {});
+      }
+      try {
+        sessionStorage.setItem('bpm:lastProcessInstanceId', this.id);
+      } catch (e) {}
+      this.getDetail();
+    },
     /** 获得流程实例 */
     getDetail() {
       // 获得流程实例相关
@@ -265,12 +311,14 @@ export default {
       getProcessInstance(this.id).then(response => {
         if (!response.data) {
           this.$message.error('查询不到流程信息！');
+          this.processInstance = {};
           return;
         }
         // 设置流程信息
         this.processInstance = response.data;
-        // this.processInstance.processDefinition.formType = 20;
-        // console.log(`getProcessInstance==================>${JSON.stringify(this.processInstance)}`);
+        try {
+          sessionStorage.setItem('bpm:lastProcessInstanceId', this.processInstance.id || this.id);
+        } catch (e) {}
 
         // 自定义业务表单：仅 formType=20 且路径已知时再动态加载，避免 webpack 404
         const def = this.processInstance.processDefinition || {}
@@ -309,17 +357,17 @@ export default {
           this.$message.error('该流程表单页面不存在（404）：' + customPath)
         }
 
-        // 设置表单信息
-        if (Number(this.processInstance.processDefinition.formType) === 10) {
+        // 设置表单信息（processDefinition 可能为空，需安全访问）
+        if (Number(def.formType) === 10) {
           try {
             this.detailForm = {
-              ...JSON.parse(this.processInstance.processDefinition.formConf || '{}'),
+              ...JSON.parse(def.formConf || '{}'),
               disabled: true,
               formBtns: false,
-              fields: decodeFields(this.processInstance.processDefinition.formFields)
+              fields: decodeFields(def.formFields)
             }
             this.detailForm.fields.forEach(item => {
-              const val = this.processInstance.formVariables[item.__vModel__]
+              const val = (this.processInstance.formVariables || {})[item.__vModel__]
               if (val) {
                 item.__config__.defaultValue = val
               }
@@ -329,18 +377,16 @@ export default {
           }
         }
 
-        // 加载流程图
-        // getProcessDefinitionBpmnXML(this.processInstance.processDefinition.id).then(response => {
-        //   this.bpmnXML = response.data
-        // });
         // 加载活动列表
         getActivityList({
           processInstanceId: this.processInstance.id
         }).then(response => {
           this.activityList = response.data;
-        });
-
-        // 取消加载中
+        }).catch(() => {});
+      }).catch(() => {
+        this.processInstance = {};
+        this.$message.error('加载流程信息失败');
+      }).finally(() => {
         this.processInstanceLoading = false;
       });
 
@@ -351,13 +397,13 @@ export default {
       getTaskListByProcessInstanceId(this.id).then(response => {
         // 审批记录
         this.tasks = [];
+        const list = (response && response.data) || [];
         // 移除已取消的审批
-        response.data.forEach(task => {
+        list.forEach(task => {
           if (task.result !== 4) {
             this.tasks.push(task);
           }
         });
-        // console.log(`getTaskListByProcessInstanceId=================>${JSON.stringify(response)}`);
         // 排序，将未完成的排在前面，已完成的排在后面；
         this.tasks.sort((a, b) => {
           // 有已完成的情况，按照完成时间倒序
@@ -383,13 +429,14 @@ export default {
             return;
           }
           this.runningTasks.push({...task});
-          // console.log(`runningTasks=================>${JSON.stringify(this.runningTasks)}`);
           this.auditForms.push({
             reason: ''
           })
         });
-
-        // 取消加载中
+      }).catch(() => {
+        this.tasks = [];
+        this.runningTasks = [];
+      }).finally(() => {
         this.tasksLoad = false;
       });
     },
@@ -453,6 +500,11 @@ export default {
             spinner: 'el-icon-loading',
             background: 'rgba(0, 0, 0, 0.7)'
         });
+        const closeLoading = () => {
+          that.$nextTick(() => {
+            loadingInstance.close();
+          });
+        };
         if (pass) {
           approveTask(data).then(response => {
             if(that.$refs['businessRef']) {
@@ -465,18 +517,12 @@ export default {
               that.$modal.msgSuccess("审批通过成功！");
               that.getDetail(); // 获得最新详情
             }
-            this.$nextTick(() => { // 以服务的方式调用的 Loading 需要异步关闭
-                loadingInstance.close();
-            });
-          });
+          }).catch(() => {}).finally(closeLoading);
         } else {
           rejectTask(data).then(response => {
             this.$modal.msgSuccess("审批不通过成功！");
             this.getDetail(); // 获得最新详情
-            this.$nextTick(() => { // 以服务的方式调用的 Loading 需要异步关闭
-                loadingInstance.close();
-            });
-          });
+          }).catch(() => {}).finally(closeLoading);
         }
       });
     },

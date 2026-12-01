@@ -21,28 +21,44 @@ public class QueryUtil {
     public static List<String> roles = Arrays.asList("admin", "fzr", "yy", "ke_admin", "kede_group_leader", "kede_caiwu");
 
     public static void filterQuery1(QueryWrapper queryWrapper, AdminUserRespDTO adminUserRespDTO, String userIdP, String deptIdP) {
-        boolean flag = false;
-        for(String role : roles) {
-            if(adminUserRespDTO.getRoleCodes().contains(role))
-                flag = true;
+        String raw = adminUserRespDTO.getRoleCodes();
+        if (raw == null || raw.trim().isEmpty()) {
+            queryWrapper.eq(userIdP, adminUserRespDTO.getId());
+            return;
         }
-        if(flag) {
+        java.util.Set<String> codeSet = Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(java.util.stream.Collectors.toSet());
+        if (codeSet.contains("super_admin")) {
+            return;
+        }
+        boolean flag = roles.stream().anyMatch(codeSet::contains);
+        if (flag) {
             queryWrapper.in(deptIdP, adminUserRespDTO.getDeptIds());
-        }else {
+        } else {
             queryWrapper.eq(userIdP, adminUserRespDTO.getId());
         }
     }
 
 
     public static void filterQuery2(LambdaQueryWrapperX queryWrapper, AdminUserRespDTO adminUserRespDTO, SFunction userIdP, SFunction deptIdP) {
-        boolean flag = false;
-        for(String role : roles) {
-            if(adminUserRespDTO.getRoleCodes().contains(role))
-                flag = true;
+        String raw = adminUserRespDTO.getRoleCodes();
+        if (raw == null || raw.trim().isEmpty()) {
+            queryWrapper.eq(userIdP, adminUserRespDTO.getId());
+            return;
         }
-        if(flag) {
+        java.util.Set<String> codeSet = Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(java.util.stream.Collectors.toSet());
+        if (codeSet.contains("super_admin")) {
+            return;
+        }
+        boolean flag = roles.stream().anyMatch(codeSet::contains);
+        if (flag) {
             queryWrapper.in(deptIdP, adminUserRespDTO.getDeptIds());
-        }else {
+        } else {
             queryWrapper.eq(userIdP, adminUserRespDTO.getId());
         }
     }

@@ -309,13 +309,11 @@ export default {
       }
     },
     handleDetail(row) {
-      const processInstanceId = row.processInstanceId;
-      getTaskListByProcessInstanceId(processInstanceId).then(response => {
-        if(response.data && response.data.length > 0){
-          // this.$router.push({ path: "/workflow/process-instance/detail", query: {task: encodeURIComponent(JSON.stringify(response.data[0]))}});
-          this.$router.push({ path: "/workflow/process-instance/detail?taskId=" + response.data[0].taskId, query: {}});
-        }
-      });
+      if (!row || !row.processInstanceId) {
+        this.$modal.msgWarning('缺少流程编号，无法打开详情');
+        return;
+      }
+      this.$router.push({ name: 'BpmProcessInstanceDetail', query: { id: row.processInstanceId } });
     },
     update_push(busId) {
       let currItem = null;

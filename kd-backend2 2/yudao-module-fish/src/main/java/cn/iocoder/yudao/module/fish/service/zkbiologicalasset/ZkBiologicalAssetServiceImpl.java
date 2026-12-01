@@ -1,16 +1,12 @@
 package cn.iocoder.yudao.module.fish.service.zkbiologicalasset;
 
 import cn.hutool.http.HtmlUtil;
-import cn.iocoder.yudao.framework.common.base_api.BaseDeptService;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
-import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
 import cn.iocoder.yudao.module.fish.service.zkbiologicalasset.vo.OutPoolVo;
+import cn.iocoder.yudao.module.fish.utils.DeptScopeSupport;
 import cn.iocoder.yudao.module.fish.utils.refreshBioAssetUtile;
-import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
-import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import jakarta.annotation.Resource;
 import org.springframework.validation.annotation.Validated;
@@ -41,10 +37,8 @@ public class ZkBiologicalAssetServiceImpl implements ZkBiologicalAssetService {
     @Resource
     private ZkBiologicalAssetMapper zkBiologicalAssetMapper;
 
-    @Autowired
-    private AdminUserApi adminUserApi;
     @Resource
-    private BaseDeptService baseDeptService;
+    private DeptScopeSupport deptScopeSupport;
 
     @Override
     public Long createZkBiologicalAsset(ZkBiologicalAssetCreateReqVO createReqVO) {
@@ -138,8 +132,8 @@ public class ZkBiologicalAssetServiceImpl implements ZkBiologicalAssetService {
 
     @Override
     public ZkBiologicalAssetDashboardRespVO getDashboardData(String startDate, String endDate) {
-        AdminUserRespDTO adminUserRespDTO = adminUserApi.getUser(SecurityFrameworkUtils.getLoginUserId());
-        List<Long> subDeptIds = baseDeptService.getSubDeptIds(adminUserRespDTO.getDeptId());
+        // 超管 resolveDeptIds(null) → null（全站）；普通用户 → 本部门+子部门
+        List<Long> subDeptIds = deptScopeSupport.resolveDeptIds(null);
         ZkBiologicalAssetDashboardRespVO respVO = new ZkBiologicalAssetDashboardRespVO();
 
         LocalDate asOf = parseDateOrToday(endDate);

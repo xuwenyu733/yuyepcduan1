@@ -16,9 +16,10 @@ import cn.iocoder.yudao.module.system.service.dept.DeptService;
 import cn.iocoder.yudao.module.system.service.permission.RoleService;
 import cn.iocoder.yudao.module.system.service.user.AdminUserService;
 import jakarta.annotation.Resource;
-import org.apache.commons.lang3.ObjectUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +34,8 @@ import static cn.iocoder.yudao.framework.common.util.collection.CollectionUtils.
  */
 @Service
 public class AdminUserApiImpl implements AdminUserApi {
+
+    private static final Logger log = LoggerFactory.getLogger(AdminUserApiImpl.class);
 
     @Resource
     private AdminUserService userService;
@@ -50,15 +53,17 @@ public class AdminUserApiImpl implements AdminUserApi {
         if(user == null) {
             throw new CommonException(403, String.format("当前用户:%s已被删除，请联系系统运维人员",id));
         }
-        // 2. 获取当前部门信息
-        DeptDO dept = deptService.getDept(user.getDeptId());
-        if(dept == null)
-            throw new CommonException(403, String.format("%s用户没有所属部门",user.getNickname()));
-        // 3. 获取子部门+当前部门ids
-        List<Long> deptIds = deptService.getSonDeptIdsByParentId(dept.getId());
+        // 2. 获取当前部门信息（缺失时不抛错：避免 BPM 审批/候选人解析被脏数据卡死）
+        DeptDO dept = user.getDeptId() != null ? deptService.getDept(user.getDeptId()) : null;
         AdminUserRespDTO adminUserRespDTO = BeanUtils.toBean(user, AdminUserRespDTO.class);
-        if (ObjectUtils.isNotEmpty(dept)) {
+        List<Long> deptIds = Collections.emptyList();
+        if (dept != null) {
+            deptIds = deptService.getSonDeptIdsByParentId(dept.getId());
             adminUserRespDTO.setDept(BeanUtils.toBean(dept, DeptRespDTO.class));
+        } else {
+            // 常见原因：用户未分配部门，或部门 tenant_id 与用户不一致导致租户拦截查不到
+            log.warn("[getUser][userId({}) nickname({}) deptId({}) 无有效部门，返回空部门范围]",
+                    id, user.getNickname(), user.getDeptId());
         }
         List<RoleDO> roles = roleMapper.getRoleByUserId(id);
         if(!org.springframework.util.CollectionUtils.isEmpty(roles)) {

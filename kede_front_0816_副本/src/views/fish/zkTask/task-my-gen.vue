@@ -58,7 +58,11 @@
       <!-- <el-table-column label="编号" align="center" prop="id" /> -->
       <!-- <el-table-column label="业务id" align="center" prop="busId" /> -->
       <el-table-column label="任务名称" align="center" prop="taskName" />
-      <el-table-column label="工作内容" align="center" prop="taskContent" />
+      <el-table-column label="工作内容" align="center" prop="taskContent" min-width="160" show-overflow-tooltip>
+        <template v-slot="scope">
+          <span>{{ taskContentPreview(scope.row.taskContent) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="起始时间" align="center" prop="startTime" width="180">
         <template v-slot="scope">
           <span>{{ parseTime(scope.row.startTime) }}</span>
@@ -251,6 +255,15 @@ export default {
     this.getUserList();
   },
   methods: {
+    /** 列表「工作内容」：剥 HTML/注释，避免编辑器源码撑爆列宽 */
+    taskContentPreview(html) {
+      return String(html || '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80)
+    },
     confirmUrl(url='') {
       this.form.fileUrl = url;
       // console.log("confirmUrl=====>"+JSON.stringify(this.form));

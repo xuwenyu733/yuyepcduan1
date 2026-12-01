@@ -53,6 +53,8 @@ public interface ZkTaskMapper extends BaseMapperX<ZkTaskDO> {
         if(EasyListUtil.isNotEmpty(statusArr)) {
             queryWrapper.in(ZkTaskDO::getStatus, statusArr);
         }
+        // BaseDO.@TableLogic 被注释掉了，须显式排除软删，否则废单（如 226/228-231）仍进列表
+        queryWrapper.eq(ZkTaskDO::getDeleted, false);
         queryWrapper.orderByAsc(ZkTaskDO::getTaskType).orderByDesc(ZkTaskDO::getId);
         return selectPage(reqVO, queryWrapper);
     }
