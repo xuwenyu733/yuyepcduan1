@@ -1,6 +1,8 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkpond.vo;
 
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJsonItem;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.StockCountDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
@@ -20,12 +22,14 @@ public class ZkPondUpdateReqVO extends ZkPondBaseVO {
     private Long id;
 
     // zk_pond_fish 数量信息
+    @JsonDeserialize(contentUsing = StockCountDeserializer.class)
     private List<DetailJsonItem> detailJson;
     private String deviceType = "pc";
 
     private Long originData; // 原数据
     private Long differenceData; // 差值
     private BigDecimal changeRatio; // 变化比例
+    @Size(max = 255, message = "修正原因最多 255 个字符")
     private String reason; // 原因
 
     public List<ZkPondFishDetailDO> selectDetails() {

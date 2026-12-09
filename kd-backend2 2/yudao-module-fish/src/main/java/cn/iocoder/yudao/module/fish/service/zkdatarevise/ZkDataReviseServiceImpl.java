@@ -109,6 +109,13 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
 
     @Override
     @DataPermission(enable = false)
+    public ZkDataReviseDO getForUpdate(Long id) {
+        return zkDataReviseMapper.selectOne(new LambdaQueryWrapperX<ZkDataReviseDO>()
+                .eq(ZkDataReviseDO::getId, id).last("FOR UPDATE"));
+    }
+
+    @Override
+    @DataPermission(enable = false)
     public ZkDataReviseDO getZkDataRevise(Long id) {
         return zkDataReviseMapper.selectById(id);
     }
@@ -318,23 +325,25 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
             // 1. 修正历史通过「数据修正记录 -> 新增」录入时 pond_id 被误填为 bus_id 的记录
             jdbc.update(
                     "UPDATE zk_data_revise r " +
-                    "INNER JOIN zk_pond_fish_detail d ON d.id = r.bus_id " +
-                    "SET r.pond_id = d.pond_id, " +
+                    "INNER JOIN zk_pond_fish_detail d ON d.id = r.bus_id AND d.tenant_id <=> r.tenant_id " +
+                    "INNER JOIN zk_pond p ON p.id = d.pond_id AND p.tenant_id <=> r.tenant_id " +
+                    "SET r.pond_id = d.pond_id, r.dept_id = COALESCE(p.dept_id, d.dept_id, r.dept_id), " +
                     "    r.pond_detail_num = COALESCE(NULLIF(r.pond_detail_num, ''), d.pond_detail_num), " +
                     "    r.workshop_id = COALESCE(r.workshop_id, d.workshop_id), " +
                     "    r.workshop_name = COALESCE(NULLIF(r.workshop_name, ''), d.workshop_name) " +
                     "WHERE r.deleted = 0 AND r.revise_type IN ('1','2','3') AND r.bus_id IS NOT NULL " +
-                    "  AND d.pond_id IS NOT NULL AND (r.pond_id IS NULL OR r.pond_id = r.bus_id) AND r.pond_id <> d.pond_id"
+                    "  AND d.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> d.pond_id))"
             );
             jdbc.update(
                     "UPDATE zk_data_revise r " +
-                    "INNER JOIN zk_feeding_log f ON f.id = r.bus_id " +
-                    "SET r.pond_id = f.pond_id, " +
+                    "INNER JOIN zk_feeding_log f ON f.id = r.bus_id AND f.tenant_id <=> r.tenant_id " +
+                    "INNER JOIN zk_pond p ON p.id = f.pond_id AND p.tenant_id <=> r.tenant_id " +
+                    "SET r.pond_id = f.pond_id, r.dept_id = COALESCE(p.dept_id, f.dept_id, r.dept_id), " +
                     "    r.pond_detail_num = COALESCE(NULLIF(r.pond_detail_num, ''), f.pond_detail_num), " +
                     "    r.workshop_id = COALESCE(r.workshop_id, f.workshop_id), " +
                     "    r.workshop_name = COALESCE(NULLIF(r.workshop_name, ''), f.workshop_name) " +
                     "WHERE r.deleted = 0 AND r.revise_type = '4' AND r.bus_id IS NOT NULL " +
-                    "  AND f.pond_id IS NOT NULL AND (r.pond_id IS NULL OR r.pond_id = r.bus_id) AND r.pond_id <> f.pond_id"
+                    "  AND f.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> f.pond_id))"
             );
             jdbc.update(
                     "UPDATE zk_data_revise r " +

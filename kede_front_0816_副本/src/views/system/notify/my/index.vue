@@ -117,6 +117,7 @@ export default {
   data() {
     return {
       loading: true,
+      stationOnly: false,
       showSearch: true,
       total: 0,
       list: [],
@@ -144,11 +145,13 @@ export default {
     getList() {
       this.loading = true;
       getAggregatedMyNotifyPage(this.queryParams).then(response => {
+        this.stationOnly = false;
         this.list = enrichNotifyList((response.data && response.data.list) || []);
         this.total = (response.data && response.data.total) || 0;
         this.loading = false;
       }).catch(() => {
         getMyNotifyMessagePage(this.queryParams).then(response => {
+          this.stationOnly = true;
           this.list = enrichNotifyList(response.data.list || []);
           this.total = response.data.total;
           this.loading = false;
@@ -160,10 +163,11 @@ export default {
       if (!row.readStatus) {
         const key = row.notifyKey || (row.id != null ? `MSG:${row.id}` : '');
         if (key) {
-          markNotifyCenterRead({
+          const request = this.stationOnly ? updateNotifyMessageRead([row.id]) : markNotifyCenterRead({
             notifyKeys: [String(key)],
             ids: typeof row.id === 'number' && row.sourceType === 'station' ? [row.id] : []
-          }).catch(() => {});
+          });
+          request.then(() => this.$root.$emit('notify-read-changed')).catch(() => {});
         }
       }
       navigateToNotifyTarget(this.$router, row);
@@ -204,28 +208,20 @@ export default {
     handleUpdateRows(rows) {
       const notifyKeys = rows.map(r => r.notifyKey || (r.id != null ? `MSG:${r.id}` : '')).filter(Boolean);
       const ids = rows.filter(r => typeof r.id === 'number' && (!r.sourceType || r.sourceType === 'station')).map(r => r.id);
-      markNotifyCenterRead({ notifyKeys, ids }).then(() => {
+      const request = this.stationOnly ? updateNotifyMessageRead(ids) : markNotifyCenterRead({ notifyKeys, ids });
+      request.then(() => {
         this.$modal.msgSuccess("标记已读成功！");
+        this.$root.$emit('notify-read-changed');
         this.getList();
-      }).catch(() => {
-        if (ids.length) {
-          updateNotifyMessageRead(ids).then(() => {
-            this.$modal.msgSuccess("标记已读成功！");
-            this.getList();
-          });
-        }
-      });
+      }).catch(() => {});
     },
-    handleUpdateAll(){
-      markAllNotifyCenterRead().then(() => {
+    handleUpdateAll() {
+      const request = this.stationOnly ? updateAllNotifyMessageRead() : markAllNotifyCenterRead();
+      request.then(() => {
         this.$modal.msgSuccess("全部已读成功！");
-        this.getList();
-      }).catch(() => {
-        updateAllNotifyMessageRead().then(() => {
-          this.$modal.msgSuccess("全部已读成功！");
-          this.getList();
-        });
-      });
+        this.$root.$emit('notify-read-changed');
+        this.handleQuery();
+      }).catch(() => {});
     }
   }
 }

@@ -360,7 +360,7 @@ public class ListToAnalysisTool {
             List<Map<String, Object>> pondRows = jdbc.queryForList(
                     "SELECT p.id AS pond_id, p.workshop_id, p.workshop_name, p.pond_system_id, p.pond_system_name, " +
                             "p.pond_num, p.pond_name, p.pond_detail_num, IFNULL(p.fish_num, 0) AS curr_pond_fish_num, " +
-                            "p.fish_types, p.fish_spec, p.batch_number, p.user_id, p.dept_id, p.tenant_id, " +
+                            "p.fish_spec, p.batch_number, p.user_id, p.dept_id, p.tenant_id, " +
                             "IFNULL(pf.push_fish_num, 0) AS pf_push_num, pf.batch_number AS pf_batch, pf.fish_types AS pf_fish_types " +
                             "FROM zk_pond p " +
                             "LEFT JOIN zk_pond_fish pf ON pf.pond_id = p.id AND pf.deleted = b'0' " +
@@ -466,7 +466,6 @@ public class ListToAnalysisTool {
                         Objects.toString(pInfo.get("pf_batch"), null));
                 String fishTypes = firstNonBlank(
                         Objects.toString(meta.get("dead_types"), null),
-                        Objects.toString(pInfo.get("fish_types"), null),
                         Objects.toString(pInfo.get("pf_fish_types"), null));
                 String fishSpec = firstNonBlank(
                         Objects.toString(meta.get("dead_spec"), null),
@@ -508,8 +507,9 @@ public class ListToAnalysisTool {
                                 "batch_number, workshop_id, pond_system_id, pond_num, pond_id, pond_detail_num, " +
                                 "workshop_name, pond_system_name, pond_name, log_day, product_no, fish_types, fish_spec, " +
                                 "day_fish_num, accumulate_fish_num, push_fish_num, curr_fish_num, " +
-                                "day_rate, accumulate_rate, survival_rate, log_type, user_id, dept_id, tenant_id, creator, updater" +
-                                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '1', '1')",
+                                "day_rate, accumulate_rate, survival_rate, log_type, user_id, dept_id, tenant_id, " +
+                                "new_day_fish_num, new_accumulate_fish_num, new_push_fish_num, creator, updater" +
+                                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 0, 0, 0, '1', '1')",
                         toInsert
                 );
                 log.info("【死亡记录对账】补齐缺失的按日死亡记录 {} 条", toInsert.size());
@@ -540,7 +540,6 @@ public class ListToAnalysisTool {
                 String curFishTypes = Objects.toString(row.get("fish_types"), null);
                 String expectedFishTypes = firstNonBlank(
                         curFishTypes,
-                        Objects.toString(pInfo.get("fish_types"), null),
                         Objects.toString(pInfo.get("pf_fish_types"), null));
                 Object curDeptId = row.get("dept_id");
                 Object expectedDeptId = curDeptId != null ? curDeptId : pInfo.get("dept_id");

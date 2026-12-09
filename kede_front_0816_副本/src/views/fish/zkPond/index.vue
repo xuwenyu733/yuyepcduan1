@@ -210,6 +210,8 @@
         <el-form-item label="存塘鱼数(尾)" prop="fishNum" v-if="editType == 2">
           <el-input v-model="form.fishNum" placeholder="请输入存塘鱼数(尾)" />
         </el-form-item>
+        <mixed-stock-counts v-if="open && editType === 2 && mixedItems.length > 1" ref="stockCounts"
+                            :key="form.id" :items="mixedItems" :total="Number(form.fishNum)" />
         <el-form-item label="规格(g/尾)" prop="fishSpec" v-if="editType == 2">
           <el-input v-model="form.fishSpec"  placeholder="请输入规格(g/尾)" />
         </el-form-item>
@@ -245,7 +247,7 @@
           <el-input v-model="form.changeRatio" placeholder="请输入变化比例" />
         </el-form-item>
         <el-form-item label="原因" prop="reason" v-if="editType == 2">
-          <el-input v-model="form.reason" placeholder="请输入原因" />
+          <el-input v-model="form.reason" :maxlength="255" show-word-limit placeholder="请输入原因" />
         </el-form-item>
         <!-- <el-form-item label="状态" prop="status">
           <el-select v-model="form.status" placeholder="请输入状态" filterable clearable size="small" style="width: 100%;">
@@ -341,9 +343,12 @@ import {
 } from "@/utils/siteOptions";
 import { notifyProductionRecordChanged } from "@/utils/productionRecordBridge";
 
+import MixedStockCounts from './MixedStockCounts.vue';
+
 export default {
   name: "ZkPond",
   components: {
+    MixedStockCounts,
     FileBusUpload, 
     Treeselect, 
   },
@@ -440,6 +445,11 @@ export default {
     if (typeof window !== 'undefined' && this._onSiteOptionsChanged) {
       window.removeEventListener(SITE_OPTIONS_CHANGED_EVENT, this._onSiteOptionsChanged);
     }
+  },
+  computed: {
+    mixedItems() {
+      return (this.form.pondFishLogVO && this.form.pondFishLogVO.detailJson) || [];
+    },
   },
   watch: {
     'form.fishSpec': {
@@ -856,7 +866,12 @@ export default {
         }
         // 修正的提交
         if (this.form.id != null) {
-          updateZkPond(this.form).then(response => {
+          const request = { ...this.form };
+          if (this.$refs.stockCounts) {
+            request.detailJson = this.$refs.stockCounts.confirmedCounts();
+            if (!request.detailJson) return;
+          }
+          updateZkPond(request).then(response => {
             this.$modal.msgSuccess("修正成功");
             this.open = false;
             this.getList();

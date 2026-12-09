@@ -70,7 +70,9 @@ public class ZkPondServiceImpl implements ZkPondService {
     public List<ZkPondDO> updateZkPond(ZkPondUpdateReqVO updateReqVO) {
         List<ZkPondDO> res = new ArrayList<>();
         // 校验存在
-        ZkPondDO before = validateZkPondExists(updateReqVO.getId());
+        ZkPondDO before = zkPondMapper.selectOne(new QueryWrapper<ZkPondDO>()
+                .eq("id", updateReqVO.getId()).last("FOR UPDATE"));
+        if (before == null) throw exception(ZK_POND_NOT_EXISTS);
         // 更新
         ZkPondDO updateObj = BeanUtils.toBean(updateReqVO, ZkPondDO.class);
         zkPondMapper.updateById(updateObj);

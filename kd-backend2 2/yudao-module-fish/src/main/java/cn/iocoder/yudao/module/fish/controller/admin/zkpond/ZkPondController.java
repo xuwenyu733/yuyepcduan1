@@ -24,6 +24,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.web.bind.annotation.*;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.validation.annotation.Validated;
 
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -55,7 +57,11 @@ import cn.iocoder.yudao.module.fish.service.zkpond.ZkPondService;
 @RestController
 @RequestMapping("/fish/zk-pond")
 @Validated
+@Slf4j
 public class ZkPondController {
+
+    @Resource
+    private TransactionTemplate transactions;
 
     @Resource
     private ZkPondService zkPondService;
@@ -155,7 +161,22 @@ public class ZkPondController {
     @PutMapping("/update")
     @Operation(summary = "更新存塘")
     public CommonResult<Boolean> updateZkPond(@Valid @RequestBody ZkPondUpdateReqVO updateReqVO) {
-         volidate_pondNum(updateReqVO.getPondDetailNum(), 2, updateReqVO.getId());
+        transactions.executeWithoutResult(status -> savePondCorrection(updateReqVO));
+        try {
+            zkBiologyCapitalController.genLog();
+        } catch (RuntimeException e) {
+            log.warn("存塘 {} 修正已保存，生物资产统计待刷新", updateReqVO.getId(), e);
+        }
+        try {
+            zkFishOperationLogController.genLog();
+        } catch (RuntimeException e) {
+            log.warn("存塘 {} 修正已保存，鱼池统计待刷新", updateReqVO.getId(), e);
+        }
+        return success(true);
+    }
+
+    private void savePondCorrection(ZkPondUpdateReqVO updateReqVO) {
+        volidate_pondNum(updateReqVO.getPondDetailNum(), 2, updateReqVO.getId());
         // 1. 执行更新操作
         List<ZkPondDO> zkPondDOS = zkPondService.updateZkPond(updateReqVO);
         ZkPondDO beforePond = (zkPondDOS != null && !zkPondDOS.isEmpty()) ? zkPondDOS.get(0) : null;
@@ -184,9 +205,7 @@ public class ZkPondController {
         // 2. 执行 zk_pond_fish 数据更新（保留原有鱼种和 detailJson，不清空）
         ZkPondFishDO byPondId = zkPondFishService.getByPondId(updateReqVO.getId());
         if(byPondId == null) {
-            String detailStr = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
-                    ? JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson()))
-                    : null;
+            String detailStr = DetailJson.correctStock(null, null, null, updateReqVO.getFishNum(), updateReqVO.getDetailJson());
             String initFishTypes = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
                     ? updateReqVO.getDetailJson().stream().map(DetailJsonItem::getFishType).filter(StringUtils::isNotBlank).collect(Collectors.joining(","))
                     : "";
@@ -197,35 +216,21 @@ public class ZkPondController {
             String keepFishTypes = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
                     ? updateReqVO.getDetailJson().stream().map(DetailJsonItem::getFishType).filter(StringUtils::isNotBlank).collect(Collectors.joining(","))
                     : StringUtils.defaultString(byPondId.getFishTypes());
-            String nextDetailJson = byPondId.getDetailJson();
-            if (EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())) {
-                nextDetailJson = JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson()));
-            } else if (StringUtils.isNotBlank(nextDetailJson) && updateReqVO.getFishNum() != null) {
-                try {
-                    DetailJson parsed = JSON.parseObject(nextDetailJson, DetailJson.class);
-                    if (parsed != null && parsed.getDetailJson() != null && parsed.getDetailJson().size() == 1) {
-                        parsed.getDetailJson().get(0).setFishNum(updateReqVO.getFishNum());
-                        nextDetailJson = JSON.toJSONString(parsed);
-                    }
-                } catch (Exception ignored) {
-                }
-            }
+            String nextDetailJson = DetailJson.correctStock(byPondId.getDetailJson(), byPondId.getFishTypes(),
+                    beforePond != null ? beforePond.getFishNum() : byPondId.getFishNum(),
+                    updateReqVO.getFishNum(), updateReqVO.getDetailJson());
             byPondId.build_info(keepFishTypes, updateReqVO.getFishNum(), nextDetailJson);
             if (updateReqVO.getFishSpec() != null && EasyBigDecimalUtil.gt0(updateReqVO.getFishSpec())) {
                 byPondId.build_currFishSpec(updateReqVO.getFishSpec());
             }
             zkPondFishService.customUpdate(byPondId);
         }
-        // 3.1 更新 存塘日志记录与死亡统计记录
-        zkBiologyCapitalController.genLog();
-        zkFishOperationLogController.genLog();
         // 3.2 同步到修正记录
         zkDataReviseService.customInsertPond(updateReqVO);
         // 4. 如果 存塘记录 为空，则新增 zk_pond_fish
         sync_pondFish();
         // 同步操作日志，方便追踪问题
         FishSystemLogTool.gen(updateReqVO.getPondDetailNum(), "更新存塘", JSON.toJSONString(zkPondDOS.get(0)), JSON.toJSONString(zkPondDOS.get(1)), null, null);
-        return success(true);
     }
 
     @DeleteMapping("/delete")
@@ -319,7 +324,6 @@ public class ZkPondController {
         if(EasyListUtil.isEmpty(fishList)) return;
         // 获取 zk_pond_fish_detail 列表
         List<ZkPondFishDetailDO> fishDetails = zkPondFishDetailService.getListByPondIds(pondIds, addType);
-        if(EasyListUtil.isEmpty(fishDetails)) return;
         Map<Long, List<ZkPondFishDetailDO>> collect = fishDetails.stream().collect(Collectors.groupingBy(obj -> obj.getPondId()));
         for(ZkPondDO item : list) {
             for(ZkPondFishDO fish : fishList) {
@@ -330,8 +334,7 @@ public class ZkPondController {
                 }
             }
         }
-        // 更新 数据
-        zkPondService.batchUpdate(list);
+        // 以上字段仅用于显示。查询期间写回整行会覆盖并发的鱼数修正。
     }
 
     @GetMapping("/export-excel")

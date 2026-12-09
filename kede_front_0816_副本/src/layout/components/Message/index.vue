@@ -15,7 +15,7 @@
       <div class="notify-panel">
         <div class="notify-panel__head">
           <span class="notify-panel__title">通知</span>
-          <span class="notify-panel__tip">点击条目直接跳转处理 · 按轻重缓急分栏</span>
+          <span class="notify-panel__tip">{{ unreadCount > list.length ? "此处预览最近 " + list.length + " 条，可点下方查看全部" : "点击条目直接跳转处理" }}</span>
         </div>
 
         <el-tabs v-model="activeTab" class="notify-tabs" @tab-click="onTabClick">
@@ -150,6 +150,7 @@ export default {
     } catch (e) {
       this.userInfo = {}
     }
+    this.$root.$on('notify-read-changed', this.onReadChanged)
     this.getUnreadCount()
     try { this.initWebSocket(); } catch (e) { console.warn('notify websocket init failed', e) }
     try {
@@ -163,12 +164,17 @@ export default {
     }, 1000 * 60 * 2)
   },
   beforeDestroy() {
+    this.$root.$off('notify-read-changed', this.onReadChanged)
     if (this._pollTimer) clearInterval(this._pollTimer)
   },
   methods: {
     getUrgencyLabel,
     getUrgencyTagType,
     getNotifyCategoryTagType,
+    onReadChanged() {
+      if (this.popoverVisible) this.getList()
+      else this.getUnreadCount(false)
+    },
     onPopoverShow() {
       this.getList(false)
     },
@@ -203,7 +209,7 @@ export default {
         }).catch(() => {})
       }
       this.list = (this.list || []).filter(item => (item.notifyKey || item.id) !== (row.notifyKey || row.id))
-      this.unreadCount = this.list.length
+      this.unreadCount = Math.max(0, this.unreadCount - 1)
       this.lastUnreadCount = this.unreadCount
       navigateToNotifyTarget(this.$router, row)
     },
@@ -215,10 +221,7 @@ export default {
         this.unreadCount = 0
         this.lastUnreadCount = 0
         this.$message.success('已全部标记为已读')
-      }).catch(() => {
-        this.list = []
-        this.unreadCount = 0
-      })
+      }).catch(() => { this.getUnreadCount(false) })
     },
     previewSound() {
       const map = { all: 'urgent', urgent: 'urgent', priority: 'priority', normal: 'normal' }
@@ -284,13 +287,12 @@ export default {
       this.loading = true;
       getAggregatedUnreadNotifyList(60).then(response => {
         this.list = this.mergeWithLocalMission(response.data || []);
-        this.unreadCount = this.list.length;
-        this.lastUnreadCount = this.unreadCount;
+        this.getUnreadCount(false);
         this.loading = false;
       }).catch(() => {
         getUnreadNotifyMessageList().then(response => {
           this.list = this.mergeWithLocalMission(response.data || []);
-          this.unreadCount = this.list.length;
+          this.getUnreadCount(false);
           this.loading = false;
         }).catch(() => { this.loading = false });
       });

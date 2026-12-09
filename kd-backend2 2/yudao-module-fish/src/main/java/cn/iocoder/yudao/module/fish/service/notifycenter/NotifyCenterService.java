@@ -76,11 +76,7 @@ public class NotifyCenterService {
             return;
         }
         try {
-            List<String> list = new ArrayList<>(keys);
-            if (list.size() > 2000) {
-                list = list.subList(list.size() - 2000, list.size());
-            }
-            plusRedisService.insertStr(redisReadKey(tenantId, userId), JSON.toJSONString(list), READ_EXPIRE_SECONDS);
+            plusRedisService.insertStr(redisReadKey(tenantId, userId), JSON.toJSONString(keys), READ_EXPIRE_SECONDS);
         } catch (Exception e) {
             log.warn("写入通知已读缓存失败: {}", e.getMessage());
         }
@@ -210,7 +206,7 @@ public class NotifyCenterService {
         collectPendingApprovals(scope, readKeys, includeRead, items, dedupSignatures);
 
         // 4. 各项未处理报警 (zk_device_alarm 设备/水质/鱼类/人员 + zk_pond_warn)
-        collectActiveAlarms(scope, readKeys, includeRead, items, dedupSignatures);
+        collectActiveAlarms(scope, readKeys, includeRead, items);
 
         // 排序：未读优先 -> 紧急程度（urgent > priority > normal）-> 时间倒序
         items.sort((a, b) -> {
@@ -237,7 +233,7 @@ public class NotifyCenterService {
 
     @DataPermission(enable = false)
     public long getUnreadCount() {
-        return getAggregatedList(false, 200).size();
+        return getAggregatedList(false, 0).size();
     }
 
     @DataPermission(enable = false)
@@ -246,7 +242,7 @@ public class NotifyCenterService {
         if (pageSize < 1 || pageSize > 200) pageSize = 10;
 
         boolean includeRead = readStatus == null || Boolean.TRUE.equals(readStatus);
-        List<Map<String, Object>> all = getAggregatedList(includeRead, 500);
+        List<Map<String, Object>> all = getAggregatedList(includeRead, 0);
 
         Long startMs = null;
         Long endMs = null;
@@ -274,7 +270,7 @@ public class NotifyCenterService {
         }).collect(Collectors.toList());
 
         int total = filtered.size();
-        int from = Math.min((pageNo - 1) * pageSize, total);
+        int from = (int) Math.min((long) (pageNo - 1) * pageSize, total);
         int to = Math.min(from + pageSize, total);
 
         Map<String, Object> page = new LinkedHashMap<>();
@@ -340,7 +336,7 @@ public class NotifyCenterService {
             return;
         }
         long tenantId = currentTenantId();
-        List<Map<String, Object>> unread = getAggregatedList(false, 500);
+        List<Map<String, Object>> unread = getAggregatedList(false, 0);
         Set<String> readKeys = loadReadKeys(tenantId, userId);
         for (Map<String, Object> item : unread) {
             String key = Objects.toString(item.get("notifyKey"), "");
@@ -831,7 +827,7 @@ public class NotifyCenterService {
     }
 
     private void collectActiveAlarms(UserScope scope, Set<String> readKeys, boolean includeRead,
-                                     List<Map<String, Object>> out, Set<String> dedup) {
+                                     List<Map<String, Object>> out) {
         if (!scope.allScope && scope.deptIds.isEmpty()) {
             return;
         }
@@ -840,17 +836,16 @@ public class NotifyCenterService {
                     "SELECT id, workshop_name, pond_system_name, pond_name, pond_detail_num, " +
                             "warn_device_type, warn_type, warn_name, warn_content, status, handle_info, create_time " +
                             "FROM zk_device_alarm " +
-                            "WHERE deleted = b'0' AND (status IS NULL OR status = 0) ");
+                            "WHERE deleted = b'0' AND tenant_id = ? AND (status IS NULL OR status = 0) ");
             List<Object> args = new ArrayList<>();
+            args.add(scope.tenantId);
             if (!scope.allScope && !scope.deptIds.isEmpty()) {
                 sql.append("AND dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
             }
-            sql.append("ORDER BY id DESC LIMIT 60");
+            sql.append("ORDER BY id DESC");
 
             List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
-            int alarmAdded = 0;
             for (Map<String, Object> r : rows) {
-                if (alarmAdded >= 25) break;
                 Long id = ((Number) r.get("id")).longValue();
                 String key = "ALARM:" + id;
                 boolean isRead = readKeys.contains(key);
@@ -858,8 +853,6 @@ public class NotifyCenterService {
 
                 String warnName = formatAlarmDisplay(Objects.toString(r.get("warn_name"), "设备异常报警"));
                 String warnContent = formatAlarmDisplay(stripHtml(Objects.toString(r.get("warn_content"), "")));
-                String normSig = "ALARM_SIG:" + warnName.trim() + "||" + warnContent.trim();
-                if (!dedup.add(normSig)) continue;
 
                 String categoryLabel = resolveAlarmCategoryLabel(r.get("warn_device_type"), warnName + " " + warnContent);
                 String urgency = resolveAlarmUrgency(r.get("warn_type"), r.get("handle_info"), warnName + " " + warnContent);
@@ -886,7 +879,6 @@ public class NotifyCenterService {
                 item.put("noticeUrl", targetUrl);
                 item.put("targetUrl", targetUrl);
                 out.add(item);
-                alarmAdded++;
             }
         } catch (Exception e) {
             log.warn("聚合设备/水质/鱼类报警通知失败: {}", e.getMessage());

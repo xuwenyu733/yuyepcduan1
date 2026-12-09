@@ -142,8 +142,12 @@
         <el-form-item label="变化比例" prop="changeRatio">
           <el-input v-model="form.changeRatio" placeholder="请输入变化比例" />
         </el-form-item>
+        <mixed-stock-counts v-if="open && stockItems.length > 1" ref="stockCounts"
+                            :key="'to-' + form.busId" :items="stockItems" :total="stockTarget" />
+        <mixed-stock-counts v-if="open && previousItems.length > 1" ref="previousCounts" label="原池撤回后实数"
+                            :key="'from-' + originalRevision.busId" :items="previousItems" :total="previousTarget" />
         <el-form-item label="原因" prop="reason">
-          <el-input v-model="form.reason" placeholder="请输入原因" />
+          <el-input v-model="form.reason" :maxlength="255" show-word-limit placeholder="请输入原因" />
         </el-form-item>
         <el-form-item label="技术总监意见" prop="technicalDirectorsOpinion">
           <el-input v-model="form.technicalDirectorsOpinion" placeholder="请输入技术总监意见" />
@@ -186,9 +190,12 @@ import { notifyProductionRecordChanged } from "@/utils/productionRecordBridge";
 import { createZkFeedingLog, updateZkFeedingLog, deleteZkFeedingLog, getZkFeedingLog, getZkFeedingLogPage, exportZkFeedingLogExcel } from "@/api/fish/zkFeedingLog";
 import { createZkPondFishDetail, updateZkPondFishDetail, deleteZkPondFishDetail, getZkPondFishDetail, getZkPondFishDetailPage, exportZkPondFishDetailExcel } from "@/api/fish/zkPondFishDetail";
 
+import MixedStockCounts from '../zkPond/MixedStockCounts.vue';
+
 export default {
   name: "ZkDataRevise",
   components: {
+    MixedStockCounts,
       FileBusUpload,
   },
   data() {
@@ -217,6 +224,7 @@ export default {
       realList_pond: [], // 存塘真实数据list
       userInfo: {},
       targetDataInput: '',
+      originalRevision: null,
       // 是否显示弹出层
       open: false,
       // 查询参数
@@ -281,6 +289,33 @@ export default {
     this.getUserList();
     this.getPondList(false);
   },
+  computed: {
+    selectedStock() {
+      if (String(this.form.reviseType) !== '5') return null;
+      return this.findStock(this.form.busId);
+    },
+    sameStock() {
+      return this.originalRevision && String(this.originalRevision.reviseType) === '5' && this.selectedStock
+        && String(this.originalRevision.busId) === String(this.selectedStock.id);
+    },
+    stockItems() {
+      return this.speciesOf(this.selectedStock);
+    },
+    stockTarget() {
+      const delta = Number(this.form.differenceData || 0) - (this.sameStock ? Number(this.originalRevision.differenceData || 0) : 0);
+      return Math.max(0, Number(this.selectedStock && this.selectedStock.fishNum) + delta);
+    },
+    previousStock() {
+      const old = this.originalRevision;
+      return old && String(old.reviseType) === '5' && Number(old.differenceData) && !this.sameStock ? this.findStock(old.busId) : null;
+    },
+    previousItems() {
+      return this.speciesOf(this.previousStock);
+    },
+    previousTarget() {
+      return this.previousStock ? Math.max(0, Number(this.previousStock.fishNum) - Number(this.originalRevision.differenceData)) : 0;
+    }
+  },
   watch: {
     'form.differenceData': {
       handler(newV) {
@@ -296,6 +331,12 @@ export default {
     },
   },
   methods: {
+    findStock(id) {
+      return this.realList_pond.find(item => String(item.id) === String(id));
+    },
+    speciesOf(pond) {
+      return (pond && pond.pondFishLogVO && pond.pondFishLogVO.detailJson) || [];
+    },
     onTargetDataInput(val) {
       if (val === undefined || val === null || String(val).trim() === '') return
       const targetNum = Number(val)
@@ -483,6 +524,7 @@ export default {
     },
     /** 表单重置 */
     reset() {
+      this.originalRevision = null;
       this.form = {
         id: undefined,
         workshopId: undefined,
@@ -582,6 +624,7 @@ export default {
       const id = row.id;
       getZkDataRevise(id).then(response => {
         this.form = response.data || {};
+        this.originalRevision = { ...this.form };
         if (this.form.reviseType) {
           this.update_reviseType(this.form.reviseType, true);
         }
@@ -609,10 +652,18 @@ export default {
         if (!this.form.reason || !String(this.form.reason).trim()) {
           this.form.reason = '人工数据修正';
         }
-        this.form.taskParam = this.taskParam;
+        const request = { ...this.form, taskParam: this.taskParam };
+        if (this.$refs.stockCounts) {
+          request.stockBreakdown = this.$refs.stockCounts.confirmedCounts();
+          if (!request.stockBreakdown) return;
+        }
+        if (this.$refs.previousCounts) {
+          request.previousStockBreakdown = this.$refs.previousCounts.confirmedCounts();
+          if (!request.previousStockBreakdown) return;
+        }
         // 修正的提交
         if (this.form.id != null) {
-          updateZkDataRevise(this.form).then(() => {
+          updateZkDataRevise(request).then(() => {
             this.$modal.msgSuccess("修正成功");
             this.open = false;
             this.getList();
@@ -622,7 +673,7 @@ export default {
           return;
         }
         // 添加的提交
-        createZkDataRevise(this.form).then(() => {
+        createZkDataRevise(request).then(() => {
           this.$modal.msgSuccess("新增成功");
           this.open = false;
           this.getList();

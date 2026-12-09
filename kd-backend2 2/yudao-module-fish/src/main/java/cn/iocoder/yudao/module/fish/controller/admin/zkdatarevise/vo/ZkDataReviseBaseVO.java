@@ -1,6 +1,9 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise.vo;
 
 import cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise.to.DataReviseTypeEnum;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJsonItem;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.StockCountDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkfeedinglog.ZkFeedingLogDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
@@ -63,6 +66,7 @@ public class ZkDataReviseBaseVO {
 
     @Schema(description = "原因", required = true, example = "不香")
     @NotNull(message = "原因不能为空")
+    @Size(max = 255, message = "修正原因最多 255 个字符")
     private String reason;
 
     @Schema(description = "技术总监意见", required = true)
@@ -91,6 +95,10 @@ public class ZkDataReviseBaseVO {
     private ZkPondFishDetailDO fishDead; // 修正 死亡
     private ZkPondFishDetailDO fishSplit; // 修正 分池
     private ZkFeedingLogDO feedingLog; // 修正 投喂
+    @JsonDeserialize(contentUsing = StockCountDeserializer.class)
+    private List<DetailJsonItem> stockBreakdown;
+    @JsonDeserialize(contentUsing = StockCountDeserializer.class)
+    private List<DetailJsonItem> previousStockBreakdown;
     private ZkPondDO pondData; // 修正 存塘
 
     private String status; // 状态(0:已申请;1:已批准;2:技术总监已审批;3:厂长已审批;4:已完成;-1:已拒绝;)

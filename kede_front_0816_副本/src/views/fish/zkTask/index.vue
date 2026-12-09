@@ -112,6 +112,22 @@
     <pagination v-show="total > 0" :total="total" :page.sync="queryParams.pageNo" :limit.sync="queryParams.pageSize"
                 @pagination="getList"/>
 
+    <el-dialog title="任务详情" :visible.sync="noticeOpen" width="640px" append-to-body>
+      <el-descriptions v-if="noticeTask" :column="2" border>
+        <el-descriptions-item label="任务名称" :span="2">{{ noticeTask.taskName }}</el-descriptions-item>
+        <el-descriptions-item label="参加人">{{ noticeTask.userName || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="状态"><dict-tag :type="DICT_TYPE.ZK_TASK_STATUS" :value="noticeTask.status" /></el-descriptions-item>
+        <el-descriptions-item label="工作内容" :span="2">{{ taskContentPreview(noticeTask.taskContent) || '—' }}</el-descriptions-item>
+      </el-descriptions>
+      <div slot="footer">
+        <el-button v-if="noticeTask && ['1', '2'].includes(String(noticeTask.status))"
+                   v-hasPermi="['pl:zk-task:update']" type="primary"
+                   @click="handleReceive(noticeTask, Number(noticeTask.status) + 1)">
+          {{ Number(noticeTask.status) === 1 ? '接收' : '完成' }}
+        </el-button>
+        <el-button @click="noticeOpen = false">关闭</el-button>
+      </div>
+    </el-dialog>
     <!-- 对话框(添加 / 修改) -->
     <el-dialog :title="title" :visible.sync="open" width="800px" v-dialogDrag append-to-body>
       <el-form ref="form" :model="form" :rules="rules" label-width="100px">
@@ -223,6 +239,8 @@ export default {
       // 任务列表
       list: [],
       userList1: [],
+      noticeTask: null,
+      noticeOpen: false,
       // 弹出层标题
       title: "",
       // 是否显示弹出层
@@ -256,6 +274,27 @@ export default {
   created() {
     this.getList();
     this.getUserList();
+  },
+  watch: {
+    '$route.fullPath': {
+      immediate: true,
+      handler() {
+        this.noticeOpen = false;
+        this.noticeTask = null;
+        const id = this.$route.query.taskId;
+        if (this.$route.path !== '/task/zk-task' || !id) return;
+        const route = this.$route.fullPath;
+        getZkTask(id).then(({ data }) => {
+          if (this.$route.fullPath !== route) return;
+          if (!data || String(data.id) !== String(id)) {
+            this.$modal.msgWarning('任务不存在或已无法查看');
+            return;
+          }
+          this.noticeTask = data;
+          this.noticeOpen = true;
+        }).catch(() => {}); // 请求拦截器显示接口错误
+      }
+    }
   },
   methods: {
     /** 列表「工作内容」：剥 HTML/注释，避免编辑器源码撑爆列宽 */
@@ -354,6 +393,7 @@ export default {
     },
     sureReceive(row, taskStatus) {
       updateZkTask({id: row.id, status: taskStatus}).then(response => {
+        if (this.noticeTask && this.noticeTask.id === row.id) this.noticeOpen = false;
         this.$modal.msgSuccess("操作成功");
         this.getList();
       });

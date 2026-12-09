@@ -1526,6 +1526,10 @@ export default {
     },
     /** 查询列表 */
     async getGroupList() {
+      if (!this.$auth.hasPermi('fish:zk-chat-group:query')) {
+        this.groupList1 = [];
+        return;
+      }
       this.initChatGroupStore();
       const queryParams = {
         pageNo: 1,

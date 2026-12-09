@@ -46,6 +46,8 @@ public interface ZkDataReviseService {
      */
     ZkDataReviseDO getZkDataRevise(Long id);
 
+    ZkDataReviseDO getForUpdate(Long id);
+
     /**
      * 获得数据修正记录列表
      *

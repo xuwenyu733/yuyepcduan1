@@ -6,11 +6,9 @@ import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJ
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfish.ZkPondFishDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
-import com.alibaba.fastjson.JSON;
 import lombok.Data;
 import org.apache.commons.lang3.StringUtils;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -31,6 +29,12 @@ public class PondFishLogVO {
         summary = String.format("当前存塘(%s-%s)总鱼数: %s尾，存塘规格: %sm³", zkPond.getPondDetailNum(), zkPond.getPondName(), zkPond.getFishNum(), zkPond.getPondScale());
         // 2. 统计 鱼品种及数量
         build_fishTypeNums(byPondId);
+        if (detailJson != null && detailJson.size() > 1 && zkPond.getFishNum() != null) {
+            boolean complete = detailJson.stream().allMatch(item -> item != null && item.getFishNum() != null && item.getFishNum() >= 0);
+            if (!complete || detailJson.stream().mapToLong(DetailJsonItem::getFishNum).sum() != zkPond.getFishNum()) {
+                summary += "（历史鱼种明细与总数不一致，请逐种盘点）";
+            }
+        }
         // 3. 统计 投放历史
         build_fishLogs(detailDOS);
         return this;
@@ -45,14 +49,14 @@ public class PondFishLogVO {
     }
 
     public void build_fishTypeNums(ZkPondFishDO byPondId) {
-        if(byPondId != null) {
-            ZkPondFishDO zkPondFishDO = byPondId.build_flushInfo();
-            String flushInfo = zkPondFishDO.getFlushInfo();
-            if(StringUtils.isBlank(flushInfo)) return;
-            String[] split = flushInfo.split(";");
-            fishTypeNums = Arrays.asList(split);
-            DetailJson detailJson = JSON.parseObject(byPondId.getDetailJson(), DetailJson.class);
-            this.setDetailJson(detailJson.getDetailJson());
-        }
+        if (byPondId == null) return;
+        List<DetailJsonItem> items = DetailJson.readStock(byPondId.getDetailJson(), byPondId.getFishTypes()).getDetailJson();
+        if (items.isEmpty()) return;
+        detailJson = items;
+        fishTypeNums = items.stream().map(item -> {
+            String label = StringUtils.defaultIfBlank(item.getFishName(),
+                    StringUtils.isBlank(item.getFishType()) ? "信息缺失" : "鱼种 " + item.getFishType());
+            return label + ":" + (item.getFishNum() == null ? "待盘点" : item.getFishNum() + "条");
+        }).collect(Collectors.toList());
     }
 }
