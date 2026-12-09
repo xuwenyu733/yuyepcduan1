@@ -4,6 +4,8 @@ import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import org.springframework.jdbc.core.JdbcTemplate;
+import cn.iocoder.yudao.module.fish.service.ApplicationReviewAccess;
+import static cn.iocoder.yudao.module.fish.service.ApplicationReviewAccess.Form.TRANSFER;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,7 +22,10 @@ import java.util.*;
 public class TransferApplyService {
     private final JdbcTemplate jdbc;
 
-    public TransferApplyService(DataSource source) {
+    private final ApplicationReviewAccess access;
+
+    public TransferApplyService(DataSource source, ApplicationReviewAccess access) {
+        this.access = access;
         this.jdbc = new JdbcTemplate(source);
     }
 
@@ -130,45 +135,17 @@ public class TransferApplyService {
     }
 
     public Map<String, Object> page(int pageNo, int pageSize, String applicantName, Integer status) {
-        if (pageNo < 1) pageNo = 1;
-        if (pageSize < 1 || pageSize > 100) pageSize = 10;
-        long tid = tenantId();
-        StringBuilder where = new StringBuilder(" WHERE tenant_id=? AND deleted=b'0'");
-        List<Object> args = new ArrayList<>();
-        args.add(tid);
-        if (applicantName != null && !applicantName.isBlank()) {
-            where.append(" AND applicant_name LIKE ?");
-            args.add("%" + applicantName.trim() + "%");
-        }
-        if (status != null) {
-            where.append(" AND status=?");
-            args.add(status);
-        }
-        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM zk_transfer_apply" + where, Long.class, args.toArray());
-        int offset = (pageNo - 1) * pageSize;
-        List<Object> pageArgs = new ArrayList<>(args);
-        pageArgs.add(offset);
-        pageArgs.add(pageSize);
-        List<Map<String, Object>> list = jdbc.query(
-                "SELECT * FROM zk_transfer_apply" + where + " ORDER BY id DESC LIMIT ?,?",
-                this::row, pageArgs.toArray());
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("list", list);
-        result.put("total", total == null ? 0 : total);
-        return result;
+        return access.page(TRANSFER, pageNo, pageSize, applicantName, status, this::row);
     }
 
     public Map<String, Object> get(long id) {
-        List<Map<String, Object>> rows = jdbc.query(
-                "SELECT * FROM zk_transfer_apply WHERE id=? AND tenant_id=? AND deleted=b'0'",
-                this::row, id, tenantId());
-        if (rows.isEmpty()) throw new ServiceException(404, "转正申请不存在");
-        return rows.get(0);
+        return access.get(TRANSFER, id, false, this::row);
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void update(long id, Map<String, Object> body) {
-        Map<String, Object> cur = get(id);
+        Map<String, Object> cur = access.get(TRANSFER, id, true, this::row);
+        if (!Boolean.TRUE.equals(cur.get("canEdit"))) throw new ServiceException(403, "仅可修改本人待审批的申请");
         if (((Number) cur.get("status")).intValue() != 0) throw new ServiceException(400, "仅待审批申请可修改");
         int months = 3;
         try {
@@ -195,7 +172,8 @@ public class TransferApplyService {
 
     @Transactional(rollbackFor = Exception.class)
     public void delete(long id) {
-        get(id);
+        Map<String, Object> row = access.get(TRANSFER, id, true, this::row);
+        if (!Boolean.TRUE.equals(row.get("canDelete"))) throw new ServiceException(403, "仅可删除本人的申请");
         jdbc.update("UPDATE zk_transfer_apply SET deleted=b'1', updater=? WHERE id=? AND tenant_id=?",
                 creator(), id, tenantId());
     }
@@ -203,7 +181,8 @@ public class TransferApplyService {
     @Transactional(rollbackFor = Exception.class)
     public void approve(long id, int status, String remark) {
         if (status != 1 && status != 2) throw new ServiceException(400, "审批状态无效");
-        Map<String, Object> cur = get(id);
+        Map<String, Object> cur = access.get(TRANSFER, id, true, this::row);
+        if (!Boolean.TRUE.equals(cur.get("canApprove"))) throw new ServiceException(403, "该申请不在可审批范围内或已处理");
         if (((Number) cur.get("status")).intValue() != 0) throw new ServiceException(400, "该申请已审批");
         jdbc.update(
                 "UPDATE zk_transfer_apply SET status=?, approve_remark=?, updater=? WHERE id=? AND tenant_id=? AND deleted=b'0'",

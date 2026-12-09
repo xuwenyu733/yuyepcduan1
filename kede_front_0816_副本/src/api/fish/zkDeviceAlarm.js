@@ -1,5 +1,4 @@
 import request from '@/utils/request_jidi'
-import { withUserDeptParams } from '@/utils/deptScope'
 
 // 创建设备报警
 export function createZkDeviceAlarm(data, config = {}) {
@@ -41,7 +40,7 @@ export function getZkDeviceAlarmPage(query) {
   return request({
     url: '/fish/zk-device-alarm/page',
     method: 'get',
-    params: withUserDeptParams(query)
+    params: query
   })
 }
 
@@ -50,7 +49,7 @@ export function getZkDeviceAlarmDashboardList(params = {}) {
   return request({
     url: '/fish/zk-device-alarm/list-for-dashboard',
     method: 'get',
-    params: withUserDeptParams(params)
+    params: params
   })
 }
 
@@ -59,7 +58,7 @@ export function exportZkDeviceAlarmExcel(query) {
   return request({
     url: '/fish/zk-device-alarm/export-excel',
     method: 'get',
-    params: withUserDeptParams(query),
+    params: query,
     responseType: 'blob'
   })
 }

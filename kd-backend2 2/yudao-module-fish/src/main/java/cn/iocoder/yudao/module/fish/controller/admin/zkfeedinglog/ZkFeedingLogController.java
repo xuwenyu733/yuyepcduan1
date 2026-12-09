@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkfeedinglog;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.exception.CommonException;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
@@ -105,6 +106,7 @@ public class ZkFeedingLogController {
     private ErpStockService erpStockService;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:create')")
     @Operation(summary = "创建投喂记录")
     public CommonResult<Long> createZkFeedingLog(@Valid @RequestBody ZkFeedingLogCreateReqVO createReqVO) {
         judgeAddStock(createReqVO);
@@ -171,6 +173,7 @@ public class ZkFeedingLogController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:update')")
     @Operation(summary = "更新投喂记录")
     public CommonResult<Boolean> updateZkFeedingLog(@Valid @RequestBody ZkFeedingLogUpdateReqVO updateReqVO) {
         judgeUpdateStock(updateReqVO);
@@ -233,6 +236,7 @@ public class ZkFeedingLogController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:delete')")
     @Operation(summary = "删除投喂记录")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkFeedingLog(@RequestParam("id") Long id) {
@@ -253,6 +257,7 @@ public class ZkFeedingLogController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:query')")
     @Operation(summary = "获得投喂记录")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkFeedingLogRespVO> getZkFeedingLog(@RequestParam("id") Long id) {
@@ -267,6 +272,7 @@ public class ZkFeedingLogController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:query')")
     @Operation(summary = "获得投喂记录列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkFeedingLogRespVO>> getZkFeedingLogList(@RequestParam("ids") Collection<Long> ids) {
@@ -303,6 +309,7 @@ public class ZkFeedingLogController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-feeding-log:export')")
     @Operation(summary = "导出投喂记录 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkFeedingLogExcel(@Valid ZkFeedingLogExportReqVO exportReqVO,

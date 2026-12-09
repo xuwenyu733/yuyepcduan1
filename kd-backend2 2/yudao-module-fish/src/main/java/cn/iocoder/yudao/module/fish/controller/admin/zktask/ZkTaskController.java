@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zktask;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.base_api.BaseNotifyService;
 import cn.iocoder.yudao.framework.common.enums.RedisKeyConstants;
 import cn.iocoder.yudao.framework.common.util.easy.*;
@@ -85,6 +86,7 @@ public class ZkTaskController {
     private BaseNotifyService baseNotifyService;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:create')")
     @Operation(summary = "创建任务")
     public CommonResult<Long> createZkTask(@Valid @RequestBody ZkTaskCreateReqVO createReqVO) {
         // 1. 初始化 时间 区间
@@ -101,6 +103,7 @@ public class ZkTaskController {
     }
 
     @PostMapping("/create4App")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:create')")
     @Operation(summary = "创建任务")
     public CommonResult<Long> create4App(@Valid @RequestBody ZkTaskCreateReqVO createReqVO, HttpServletRequest request) {
         createReqVO.setToken(EasyAuthUtil.selectAuthorization(request));
@@ -121,6 +124,7 @@ public class ZkTaskController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:update')")
     @Operation(summary = "更新任务")
     public CommonResult<Boolean> updateZkTask(@Valid @RequestBody ZkTaskUpdateReqVO updateReqVO, HttpServletRequest request) {
         updateReqVO.setToken(EasyAuthUtil.selectAuthorization(request));
@@ -168,6 +172,7 @@ public class ZkTaskController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:delete')")
     @Operation(summary = "删除任务")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkTask(@RequestParam("id") Long id) {
@@ -176,6 +181,7 @@ public class ZkTaskController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:query')")
     @Operation(summary = "获得任务")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkTaskRespVO> getZkTask(@RequestParam("id") Long id) {
@@ -185,6 +191,7 @@ public class ZkTaskController {
     }
 
     @GetMapping("/getTaskInfo")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:query')")
     @Operation(summary = "获得任务解析")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<String> getTaskInfo(@RequestParam("id") Long id) {
@@ -199,6 +206,7 @@ public class ZkTaskController {
 
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:query')")
     @Operation(summary = "获得任务列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkTaskRespVO>> getZkTaskList(@RequestParam("ids") Collection<Long> ids) {
@@ -259,6 +267,7 @@ public class ZkTaskController {
     }
 
     @GetMapping("/page")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:query')")
     @Operation(summary = "获得任务分页")
     public CommonResult<PageResult<ZkTaskRespVO>> getZkTaskPage(@Valid ZkTaskPageReqVO pageVO) {
         // 1. 获取列表数据
@@ -290,6 +299,7 @@ public class ZkTaskController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-task:export')")
     @Operation(summary = "导出任务 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkTaskExcel(@Valid ZkTaskExportReqVO exportReqVO,

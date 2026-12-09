@@ -8,8 +8,6 @@ import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
 import cn.iocoder.yudao.framework.mybatis.core.mapper.BaseMapperX;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zktask.ZkTaskDO;
 import cn.iocoder.yudao.module.fish.utils.QueryUtil;
-import cn.iocoder.yudao.module.fish.utils.QueryUtil2;
-import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import org.apache.ibatis.annotations.Mapper;
 import cn.iocoder.yudao.module.fish.controller.admin.zktask.vo.*;
 
@@ -21,7 +19,7 @@ import cn.iocoder.yudao.module.fish.controller.admin.zktask.vo.*;
 @Mapper
 public interface ZkTaskMapper extends BaseMapperX<ZkTaskDO> {
 
-    default PageResult<ZkTaskDO> selectPage(ZkTaskPageReqVO reqVO) {
+    default PageResult<ZkTaskDO> selectPage(ZkTaskPageReqVO reqVO, long userId, boolean canViewTeam) {
         LambdaQueryWrapperX<ZkTaskDO> queryWrapper = new LambdaQueryWrapperX<ZkTaskDO>()
                 .eqIfPresent(ZkTaskDO::getBusId, reqVO.getBusId())
                 .likeIfPresent(ZkTaskDO::getTaskName, reqVO.getTaskName())
@@ -35,20 +33,12 @@ public interface ZkTaskMapper extends BaseMapperX<ZkTaskDO> {
                 .betweenIfPresent(ZkTaskDO::getCreateTime, reqVO.getCreateTime())
                 .eqIfPresent(ZkTaskDO::getFid, reqVO.getFid())
                 .eqIfPresent(ZkTaskDO::getProcessInstanceId, reqVO.getProcessInstanceId());
-        AdminUserRespDTO adminUserRespDTO = reqVO.getAdminUserRespDTO();
-
-        if(Objects.equals(reqVO.getSearchType(), 2)) {
-            queryWrapper.eqIfPresent(ZkTaskDO::getCreator, reqVO.getAdminUserRespDTO().getId());
-            if(reqVO.getUserId() != null) {
-                queryWrapper.eqIfPresent(ZkTaskDO::getUserId, reqVO.getUserId());
-            }
-        } else {
-            if(reqVO.getUserId() != null) {
-                queryWrapper.eqIfPresent(ZkTaskDO::getUserId, reqVO.getUserId());
-            } else {
-                new QueryUtil2<ZkTaskDO>().filterQuery(queryWrapper, adminUserRespDTO, ZkTaskDO::getUserId, ZkTaskDO::getDeptId);
-            }
+        if (Objects.equals(reqVO.getSearchType(), 2)) {
+            queryWrapper.eq(ZkTaskDO::getCreator, String.valueOf(userId));
+        } else if (!canViewTeam) {
+            queryWrapper.eq(ZkTaskDO::getUserId, userId);
         }
+        queryWrapper.eqIfPresent(ZkTaskDO::getUserId, reqVO.getUserId());
         List<String> statusArr = reqVO.selectStatusArr();
         if(EasyListUtil.isNotEmpty(statusArr)) {
             queryWrapper.in(ZkTaskDO::getStatus, statusArr);

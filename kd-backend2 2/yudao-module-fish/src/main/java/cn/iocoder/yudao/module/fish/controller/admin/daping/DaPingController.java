@@ -1,5 +1,11 @@
 package cn.iocoder.yudao.module.fish.controller.admin.daping;
 
+import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
+import cn.iocoder.yudao.module.system.service.dept.DeptService;
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
@@ -577,27 +583,46 @@ public class DaPingController {
         return success(info);
     }
 
+    @Resource
+    private PermissionApi alarmPermissions;
+    @Resource
+    private DeptService alarmDepartments;
+
+    private List<Long> extendedAlarmDepartments(Long requested) {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        if (userId == null) return Collections.emptyList();
+        DeptDataPermissionRespDTO scope = alarmPermissions.getDeptDataPermission(userId);
+        boolean all = Boolean.TRUE.equals(scope.getAll());
+        if (requested == null) return all ? null : new ArrayList<>(scope.getDeptIds());
+        Set<Long> subtree = new HashSet<>(alarmDepartments.getChildDeptIdListFromCache(requested));
+        subtree.add(requested);
+        if (!all) subtree.retainAll(scope.getDeptIds());
+        return new ArrayList<>(subtree);
+    }
+
     @GetMapping("/getExtendedAlarms")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:query')")
     @Operation(summary = "鱼类视觉/人员门禁扩展告警（预留表，无上游数据时为空）")
     @Parameter(name = "deptId", description = "归属部门；不传则取登录用户部门", required = false)
     public CommonResult<Map<String, Object>> getExtendedAlarms(
-            @RequestParam(value = "deptId", required = false) Long deptId) {
+            @RequestParam(value = "deptId", required = false) Long deptId,
+            @RequestParam(value = "id", required = false) Long id) {
         Map<String, Object> data = new LinkedHashMap<>();
-        List<Long> deptIds = deptScopeSupport.resolveDeptIds(deptId);
-        // 扩展告警表暂无可靠部门字段：无部门普通用户 / 有部门用户均不返回全站扩展告警，避免串部门
-        if (deptScopeSupport.isDeniedScope(deptIds) || deptScopeSupport.hasConcreteDeptScope(deptIds)) {
+        List<Long> deptIds = extendedAlarmDepartments(deptId);
+        long tenantId = TenantContextHolder.getRequiredTenantId();
+        if (deptIds != null && deptIds.isEmpty()) {
             data.put("fish", Collections.emptyList());
             data.put("person", Collections.emptyList());
             return success(data);
         }
         try {
-            data.put("fish", daPingMapper.selectFishVisionAlarms());
+            data.put("fish", daPingMapper.selectFishVisionAlarms(tenantId, deptIds, id));
         } catch (Exception ex) {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getExtendedAlarms] fish {}", ex.getMessage());
             data.put("fish", Collections.emptyList());
         }
         try {
-            data.put("person", daPingMapper.selectAccessAlarms());
+            data.put("person", daPingMapper.selectAccessAlarms(tenantId, deptIds, id));
         } catch (Exception ex) {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getExtendedAlarms] person {}", ex.getMessage());
             data.put("person", Collections.emptyList());
@@ -606,6 +631,7 @@ public class DaPingController {
     }
 
     @PutMapping("/updateExtendedAlarm")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:update')")
     @Operation(summary = "更新人员门禁/鱼类视觉扩展告警状态")
     public CommonResult<Boolean> updateExtendedAlarm(@RequestBody Map<String, Object> body) {
         if (body == null || body.get("id") == null) {
@@ -625,12 +651,15 @@ public class DaPingController {
             status = "executing";
         }
         String ownerName = body.get("ownerName") == null ? "" : String.valueOf(body.get("ownerName"));
+        List<Long> deptIds = extendedAlarmDepartments(null);
+        if (deptIds != null && deptIds.isEmpty()) return CommonResult.error(404, "未找到对应扩展告警");
+        long tenantId = TenantContextHolder.getRequiredTenantId();
         int updated;
         try {
             if ("fish".equals(category)) {
-                updated = daPingMapper.updateFishVisionAlarmStatus(id, status);
+                updated = daPingMapper.updateFishVisionAlarmStatus(id, status, tenantId, deptIds);
             } else {
-                updated = daPingMapper.updateAccessAlarmStatus(id, status, ownerName);
+                updated = daPingMapper.updateAccessAlarmStatus(id, status, ownerName, tenantId, deptIds);
             }
         } catch (Exception ex) {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("[updateExtendedAlarm] {}", ex.getMessage());

@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkpondwarn;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.base_api.BaseNotifyService;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.security.core.util.TokenUtil;
@@ -115,6 +116,7 @@ public class ZkPondWarnController {
     }
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:create')")
     @Operation(summary = "创建告警")
     public CommonResult<Long> createZkPondWarn(@Valid @RequestBody ZkPondWarnCreateReqVO createReqVO) {
         // 1. 添加告警
@@ -125,6 +127,7 @@ public class ZkPondWarnController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:update')")
     @Operation(summary = "更新告警")
     public CommonResult<Boolean> updateZkPondWarn(@Valid @RequestBody ZkPondWarnUpdateReqVO updateReqVO) {
         zkPondWarnService.updateZkPondWarn(updateReqVO);
@@ -132,6 +135,7 @@ public class ZkPondWarnController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:delete')")
     @Operation(summary = "删除告警")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkPondWarn(@RequestParam("id") Long id) {
@@ -140,6 +144,7 @@ public class ZkPondWarnController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:query')")
     @Operation(summary = "获得告警")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkPondWarnRespVO> getZkPondWarn(@RequestParam("id") Long id) {
@@ -148,6 +153,7 @@ public class ZkPondWarnController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:query')")
     @Operation(summary = "获得告警列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkPondWarnRespVO>> getZkPondWarnList(@RequestParam("ids") Collection<Long> ids) {
@@ -163,6 +169,7 @@ public class ZkPondWarnController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond-warn:export')")
     @Operation(summary = "导出告警 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkPondWarnExcel(@Valid ZkPondWarnExportReqVO exportReqVO,

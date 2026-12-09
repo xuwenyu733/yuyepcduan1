@@ -6,7 +6,7 @@ import {
   getZkDeviceAlarmPage,
   getZkDeviceAlarmDashboardList
 } from '@/api/fish/zkDeviceAlarm'
-import { isUserDeptScopeDenied, resolveCurrentUserDeptId } from '@/utils/siteOptions'
+import { getAccessToken, getTenantId } from '@/utils/auth'
 
 export const ZK_ALARM_PAGE_SIZE = 100
 
@@ -345,8 +345,7 @@ let _alarmCacheDeptKey = null
 const ALARM_TTL_MS = 20000
 
 function alarmDeptCacheKey() {
-  const deptId = resolveCurrentUserDeptId()
-  return deptId != null ? String(deptId) : (isUserDeptScopeDenied() ? 'denied' : 'all')
+  return String(getTenantId() || '') + '/' + String(getAccessToken() || '')
 }
 
 export function clearZkAlarmCache() {
@@ -361,7 +360,7 @@ export function clearZkAlarmCache() {
  * 分页优先（字段更全），大屏列表补漏；20s 内复用缓存（按部门隔离，避免串部门）。
  */
 export async function loadZkDeviceAlarms(force) {
-  if (isUserDeptScopeDenied()) {
+  if (!getAccessToken()) {
     clearZkAlarmCache()
     return { alarms: [], errors: [] }
   }
@@ -377,7 +376,7 @@ export async function loadZkDeviceAlarms(force) {
   if (!force && _alarmInflight && _alarmCacheDeptKey === deptKey) return _alarmInflight
 
   _alarmCacheDeptKey = deptKey
-  _alarmInflight = (async function () {
+  const pending = (async function () {
     const errors = []
     let pageAlarms = []
     let dashAlarms = []
@@ -427,38 +426,18 @@ export async function loadZkDeviceAlarms(force) {
       if (!k) return
       if (!byKey[k] || (a._raw && !byKey[k]._raw)) byKey[k] = a
     })
-    // 按归一化（标题 + 正文）二次去重，避免分页与无 id 大屏行或历史跨部门同内容告警重复展示
-    const byContent = {}
-    const orderedKeys = []
-    Object.keys(byKey).forEach(function (k) {
-      const a = byKey[k]
-      const normTitle = formatAlarmTitleForDisplay(a.alarm_title || a.title || '').trim()
-      const normMsg = formatAlarmContentForDisplay(a.alarm_reason || a.message || '').trim()
-      const ck = (normTitle || normMsg) ? (normTitle + '||' + normMsg) : ('id:' + k)
-      const prev = byContent[ck]
-      if (!prev) {
-        byContent[ck] = a
-        orderedKeys.push(ck)
-      } else {
-        const preferNew =
-          (a._raw && !prev._raw) ||
-          (!!a.id && !prev.id) ||
-          (a.alarm_status === 'completed' && prev.alarm_status !== 'completed') ||
-          (Number(a.id || 0) > Number(prev.id || 0) && prev.alarm_status !== 'completed')
-        if (preferNew) byContent[ck] = a
-      }
-    })
-    const alarms = orderedKeys.map(function (ck) { return byContent[ck] })
+    // 同文报警可以来自不同事件，只有业务编号相同才合并。
+    const alarms = Object.values(byKey)
     const result = { alarms, errors }
     _alarmCache = result
     _alarmAt = Date.now()
     _alarmCacheDeptKey = deptKey
     return result
   })().finally(function () {
-    _alarmInflight = null
+    if (_alarmInflight === pending) _alarmInflight = null
   })
-
-  return _alarmInflight
+  _alarmInflight = pending
+  return pending
 }
 
 export async function loadOverviewAlerts() {

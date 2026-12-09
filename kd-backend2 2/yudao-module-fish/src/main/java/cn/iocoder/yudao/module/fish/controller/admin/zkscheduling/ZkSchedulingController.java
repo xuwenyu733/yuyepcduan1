@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkscheduling;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.module.fish.controller.admin.zkscheduling.to.SchedulingUpdater;
 import cn.iocoder.yudao.module.fish.controller.admin.zktask.ZkTaskController;
@@ -61,6 +62,7 @@ public class ZkSchedulingController {
     private ZkTaskController zkTaskController;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:create')")
     @Operation(summary = "创建排班")
     public CommonResult<Integer> createZkScheduling(@Valid @RequestBody ZkSchedulingCreateReqVO createReqVO) {
         log.warn("【添加排班】middle,createReqVO:{}", JSON.toJSONString(createReqVO));
@@ -82,6 +84,7 @@ public class ZkSchedulingController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:update')")
     @Operation(summary = "更新排班(赞不支持联动 zk_task，如果 需要修改可以先删除在新增)")
     public CommonResult<Boolean> updateZkScheduling(@Valid @RequestBody ZkSchedulingUpdateReqVO updateReqVO) {
         // 1. 更新数据
@@ -92,6 +95,7 @@ public class ZkSchedulingController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:delete')")
     @Operation(summary = "删除排班")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Integer> deleteZkScheduling(@RequestParam("id") Long id) {
@@ -104,6 +108,7 @@ public class ZkSchedulingController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:query')")
     @Operation(summary = "获得排班")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkSchedulingRespVO> getZkScheduling(@RequestParam("id") Long id) {
@@ -115,6 +120,7 @@ public class ZkSchedulingController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:query')")
     @Operation(summary = "获得排班列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkSchedulingRespVO>> getZkSchedulingList(@RequestParam("ids") Collection<Long> ids) {
@@ -152,6 +158,7 @@ public class ZkSchedulingController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-scheduling:export')")
     @Operation(summary = "导出排班 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkSchedulingExcel(@Valid ZkSchedulingExportReqVO exportReqVO,

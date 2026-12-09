@@ -307,6 +307,12 @@ export default {
     this.getDeviceList();
     this.judgeIsNeedAdd();
   },
+  watch: {
+    '$route.query.warnId'() {
+      this.queryParams.pageNo = 1;
+      this.getList();
+    }
+  },
   methods: {
     querySearch(item, searchType) {
       this.searchType = searchType;
@@ -431,11 +437,14 @@ export default {
     /** 查询列表 */
     getList() {
       this.loading = true;
-      // 执行查询
-      getZkPondWarnPage(this.queryParams).then(response => {
-        this.list = response.data.list;
-        this.total = response.data.total;
-        this.loading = false;
+      const id = this.$route.query.warnId;
+      const request = id ? getZkPondWarn(id) : getZkPondWarnPage(this.queryParams);
+      return request.then(({ data }) => {
+        if (id !== this.$route.query.warnId) return;
+        this.list = id ? (data ? [data] : []) : data.list;
+        this.total = id ? this.list.length : data.total;
+      }).finally(() => {
+        if (id === this.$route.query.warnId) this.loading = false;
       });
     },
     /** 取消按钮 */

@@ -1,6 +1,7 @@
 <script>
 import $ from 'jquery'
-import '@/utils/platformAlarmData'
+import { mapExtendedRow } from '@/utils/platformAlarmData'
+import { getExtendedAlarms } from '@/api/fish/daPing'
 import { createInspectionPlanTask, ROUTES, syncOpenSystemAlarmsToMission, pushToMissionPlanning, getWiiduApiBase, markAlarmUrgentLocal, applyAlarmUrgentOverride } from '@/utils/alarmTaskBridge'
 import { getThresholdModule, resolveAlarmRules } from '@/utils/thresholdConfig'
 import { resolveOperatorUser } from '@/utils/backendUserId'
@@ -17,7 +18,8 @@ import {
   SITE_OPTIONS_CHANGED_EVENT
 } from '@/utils/siteOptions'
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope'
-import { clearZkAlarmCache, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared'
+import { getZkDeviceAlarm } from '@/api/fish/zkDeviceAlarm'
+import { mapPageRow, clearZkAlarmCache, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared'
 import PageLoadingMask from '@/components/PageLoadingMask/index'
 import * as echarts from "echarts";
 var API_BASE_URL = getWiiduApiBase();
@@ -194,6 +196,9 @@ export default {
   },
 
   computed: {
+    canHandleAlarm() {
+      return this.$auth.hasPermi('pl:zk-device-alarm:update');
+    },
     trendPack: function () {
       return this.buildTrendPack();
     },
@@ -358,8 +363,9 @@ export default {
     },
     alarmDomKey: function (item) {
       if (!item) return '';
-      if (item.id != null && item.id !== '') return String(item.id);
+      // 扩展来源允许与设备报警使用相同数字编号，保留其带来源的 Id。
       if (item.Id != null && item.Id !== '') return String(item.Id);
+      if (item.id != null && item.id !== '') return String(item.id);
       return String(item.alarmCode || item.alarm_code || item.title || '');
     },
     applyRouteQuery: function () {
@@ -376,7 +382,7 @@ export default {
         category: q.category ? String(q.category).trim() : '',
         action: action || 'handle'
       };
-      this.focusPendingAlarm();
+      if (!this.focusPendingAlarm() && this.dataMode === 'database') this.loadData(true);
     },
     focusPendingAlarm: function () {
       var req = this.pendingFocusQuery;
@@ -394,7 +400,7 @@ export default {
           if (!a) continue;
           var idMatch = req.alarmId && (String(a.id != null ? a.id : '') === req.alarmId || String(a.Id != null ? a.Id : '') === req.alarmId);
           var codeMatch = req.alarmCode && (String(a.alarmCode || '') === req.alarmCode || String(a.alarm_code || '') === req.alarmCode);
-          if (idMatch || codeMatch) {
+          if (req.alarmCode ? codeMatch : idMatch) {
             matchedCat = cat;
             matchedItem = a;
             break;
@@ -430,7 +436,7 @@ export default {
         this.$set(matchedCat.filters, 'time', '全部');
       }
       this.$set(matchedItem, '_open', true);
-      if (req.action === 'handle' && matchedItem.status !== 'done') {
+      if (this.canHandleAlarm && req.action === 'handle' && matchedItem.status !== 'done') {
         this.startEdit(matchedItem);
       }
       var domKey = this.alarmDomKey(matchedItem);
@@ -698,13 +704,32 @@ export default {
             setTimeout(function () { reject(new Error('报警加载超时，请刷新重试')); }, 8000);
           })
         ]);
+        const query = this.$route.query;
+        const code = String(query.alarmCode || '');
+        const match = /^(ZK|fish|person)-(\d+)$/.exec(code);
+        if (match && match[2] === String(query.alarmId) &&
+            !payload.alarms.some(a => String(a.alarm_code || a.alarmCode) === code)) {
+          let target;
+          if (match[1] === 'ZK') {
+            const { data } = await getZkDeviceAlarm(query.alarmId);
+            if (data && String(data.id) === match[2]) target = mapPageRow(data);
+          } else {
+            const { data } = await getExtendedAlarms({ id: query.alarmId });
+            const record = ((data && data[match[1]]) || []).find(a => String(a.id) === match[2]);
+            if (record) target = mapExtendedRow(record, match[1], match[1] + '-');
+          }
+          if (this.$route.query.alarmCode === code) {
+            if (target) payload = Object.assign({}, payload, { alarms: [target].concat(payload.alarms) });
+            else this.showToast('这条报警已不可查看');
+          }
+        }
         this.applyBackendData(payload);
         this.dataMode = 'database';
         this.dataError = (payload._errors || []).join('；');
         this.tickRefreshTime(payload.serverTime);
         // 后端创建的报警（精准投喂/生长模型等）补写入任务与计划，节流避免 15s 轮询反复打库
         var now = Date.now();
-        if (!this._lastMissionSyncAt || now - this._lastMissionSyncAt > 120000) {
+        if (this.canHandleAlarm && this.$auth.hasPermi('pl:zk-task:create') && (!this._lastMissionSyncAt || now - this._lastMissionSyncAt > 120000)) {
           this._lastMissionSyncAt = now;
           syncOpenSystemAlarmsToMission().catch(function (err) {
             console.warn('syncOpenSystemAlarmsToMission', err);
@@ -938,6 +963,7 @@ export default {
 
     isAlarmVisible: function (item, opts) {
       if (!item) return false;
+      if (item._raw && /^(ZK|person|fish)-\d+$/.test(item.alarmCode || item.alarm_code || '')) return true;
       if (isUserDeptScopeDenied()) return false;
       if (isAlarmInUserSiteScope(item, opts)) return true;
       // 后端 zk-device-alarm 已按登录用户 deptId(+子部门) 校验放行的记录，以及从系统总览点选定位的报警，不再被本地站点白名单误杀
@@ -950,7 +976,6 @@ export default {
       var self = this;
       var cat = this.categories.find(function (category) { return category.key === catKey; });
       if (!cat) return [];
-      if (isUserDeptScopeDenied()) return [];
       var opts = this.sharedSiteOptions || peekSharedSiteOptions();
       var levelRank = { urgent: 0, priority: 1, daily: 2 };
       return cat.alerts.filter(function (item) {
@@ -997,7 +1022,6 @@ export default {
     scopedAlerts: function () {
       var self = this
       var opts = this.sharedSiteOptions || peekSharedSiteOptions()
-      if (isUserDeptScopeDenied()) return []
       return this.allAlerts().filter(function (a) {
         return self.isAlarmVisible(a, opts)
       })
@@ -1746,7 +1770,7 @@ export default {
           <div
             class="alert-card"
             v-for="(item, idx) in filteredAlerts(cat.key)"
-            :key="item.id || (cat.key + '-' + idx)"
+            :key="alarmDomKey(item) || (cat.key + '-' + idx)"
             :data-alarm-key="alarmDomKey(item)"
             :class="['lv-' + item.level, { expanded: item._open, focused: focusedAlarmKey && focusedAlarmKey === alarmDomKey(item) }]"
           >
@@ -1788,7 +1812,7 @@ export default {
                 <div class="box-text">{{ stripHtml(item.solution) }}</div>
               </div>
 
-              <div class="info-box edit-box" v-if="item._editing">
+              <div class="info-box edit-box" v-if="canHandleAlarm && item._editing">
               <span class="box-label">
                 <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.5 14.5L6 12l1.4-1.4 3.1 3.1 6.6-6.6L18.5 8.5l-8 8z"/></svg>
                 填写实际处置方案（完成后自动保存）
@@ -1805,7 +1829,7 @@ export default {
                 </div>
               </div>
 
-              <div class="status-row">
+              <div v-if="canHandleAlarm" class="status-row">
                 <span class="st-label">状态:</span>
                 <button
                   type="button"
@@ -1821,7 +1845,7 @@ export default {
                 <button
                   type="button"
                   class="btn-transfer"
-                  v-if="!item.sourceTaskCode && item.status !== 'done' && !(item.status === 'overdue' && item.level === 'urgent')"
+                  v-if="canHandleAlarm && $auth.hasPermi('pl:zk-task:create') && !item.sourceTaskCode && item.status !== 'done' && !(item.status === 'overdue' && item.level === 'urgent')"
                   :disabled="!!savingAlarmCode"
                   @click.stop="transferTask(item)"
                 >转为紧急任务</button>
@@ -1829,7 +1853,7 @@ export default {
                 <button
                   type="button"
                   class="btn-edit"
-                  v-if="item.status === 'done' && !item._editing"
+                  v-if="canHandleAlarm && item.status === 'done' && !item._editing"
                   @click.stop="startEdit(item)"
                 >编辑处置方案</button>
               </div>

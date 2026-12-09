@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkdevicealarm;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import jakarta.annotation.Resource;
 import org.springframework.validation.annotation.Validated;
@@ -39,12 +40,14 @@ public class ZkDeviceAlarmController {
     private ZkDeviceAlarmService zkDeviceAlarmService;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:create')")
     @Operation(summary = "创建设备报警")
     public CommonResult<Long> createZkDeviceAlarm(@Valid @RequestBody ZkDeviceAlarmCreateReqVO createReqVO) {
         return success(zkDeviceAlarmService.createZkDeviceAlarm(createReqVO));
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:update')")
     @Operation(summary = "更新设备报警")
     public CommonResult<Boolean> updateZkDeviceAlarm(@Valid @RequestBody ZkDeviceAlarmUpdateReqVO updateReqVO) {
         zkDeviceAlarmService.updateZkDeviceAlarm(updateReqVO);
@@ -52,6 +55,7 @@ public class ZkDeviceAlarmController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:delete')")
     @Operation(summary = "删除设备报警")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkDeviceAlarm(@RequestParam("id") Long id) {
@@ -60,6 +64,7 @@ public class ZkDeviceAlarmController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:query')")
     @Operation(summary = "获得设备报警")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkDeviceAlarmRespVO> getZkDeviceAlarm(@RequestParam("id") Long id) {
@@ -68,6 +73,7 @@ public class ZkDeviceAlarmController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:query')")
     @Operation(summary = "获得设备报警列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkDeviceAlarmRespVO>> getZkDeviceAlarmList(@RequestParam("ids") Collection<Long> ids) {
@@ -91,6 +97,7 @@ public class ZkDeviceAlarmController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-device-alarm:export')")
     @Operation(summary = "导出设备报警 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkDeviceAlarmExcel(@Valid ZkDeviceAlarmExportReqVO exportReqVO,

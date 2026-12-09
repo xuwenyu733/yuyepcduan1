@@ -24,14 +24,14 @@ public class LeaveApplyController {
 
     @PostMapping("/create")
     @Operation(summary = "创建离职申请")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:create')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:create')")
     public CommonResult<Long> create(@RequestBody Map<String, Object> body) {
         return success(leaveApplyService.create(body));
     }
 
     @PutMapping("/update")
     @Operation(summary = "更新离职申请")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:update')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:update')")
     public CommonResult<Boolean> update(@RequestBody Map<String, Object> body) {
         Object idObj = body.get("id");
         if (idObj == null) return success(false);
@@ -41,7 +41,7 @@ public class LeaveApplyController {
 
     @DeleteMapping("/delete")
     @Operation(summary = "删除离职申请")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:delete')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:delete')")
     public CommonResult<Boolean> delete(@RequestParam("id") Long id) {
         leaveApplyService.delete(id);
         return success(true);
@@ -49,14 +49,14 @@ public class LeaveApplyController {
 
     @GetMapping("/get")
     @Operation(summary = "获得离职申请")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:query')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:query')")
     public CommonResult<Map<String, Object>> get(@RequestParam("id") Long id) {
         return success(leaveApplyService.get(id));
     }
 
     @GetMapping("/page")
     @Operation(summary = "获得离职申请分页")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:query')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:query')")
     public CommonResult<Map<String, Object>> page(@RequestParam(defaultValue = "1") int pageNo,
                                                    @RequestParam(defaultValue = "10") int pageSize,
                                                    @RequestParam(required = false) String applicantName,
@@ -66,7 +66,7 @@ public class LeaveApplyController {
 
     @PutMapping("/approve")
     @Operation(summary = "审批离职申请")
-    @PreAuthorize("@ss.hasPermission('pl:leave-apply:update')")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:leave-apply:update')")
     public CommonResult<Boolean> approve(@RequestBody Map<String, Object> body) {
         long id = Long.parseLong(String.valueOf(body.get("id")));
         int status = Integer.parseInt(String.valueOf(body.get("status")));

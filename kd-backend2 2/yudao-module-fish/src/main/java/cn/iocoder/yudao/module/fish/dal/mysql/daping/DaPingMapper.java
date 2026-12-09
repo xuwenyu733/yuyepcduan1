@@ -586,31 +586,36 @@ public interface DaPingMapper {
             "FROM zk_overview_schedule_event WHERE deleted = 0 ORDER BY category, hour_of_day")
     List<DaPingMonitorRowVO.ScheduleEventRow> selectOverviewScheduleEvents();
 
-    @Select("SELECT id, 'fish' AS category, IFNULL(title, alarm_type) AS title, " +
+    String ALARM_DEPT_FILTER = "<if test='depts != null'> AND dept_id IN " +
+            "<foreach collection='depts' item='dept' open='(' separator=',' close=')'>#{dept}</foreach></if> ";
+
+    @Select("<script>SELECT id, dept_id AS deptId, 'fish' AS category, IFNULL(title, alarm_type) AS title, " +
             "  IFNULL(message, '') AS message, IFNULL(suggestion, '') AS suggestion, " +
             "  IFNULL(alarm_level, 'priority') AS level, IFNULL(alarm_status, 'pending') AS status, " +
             "  COALESCE(NULLIF(TRIM(pond_name), ''), pond_detail_num, workshop_name, '') AS location, " +
             "  '' AS owner, DATE_FORMAT(IFNULL(alarm_time, create_time), '%Y-%m-%d %H:%i:%s') AS alarmTime " +
-            "FROM zk_fish_vision_alarm WHERE deleted = 0 " +
-            "ORDER BY IFNULL(alarm_time, create_time) DESC LIMIT 100")
-    List<DaPingMonitorRowVO.ExtendedAlarmRow> selectFishVisionAlarms();
+            "FROM zk_fish_vision_alarm WHERE deleted = 0 AND tenant_id=#{tenantId} " +
+            ALARM_DEPT_FILTER + "<if test='id != null'> AND id=#{id} </if>" +
+            "ORDER BY IFNULL(alarm_time, create_time) DESC LIMIT 100</script>")
+    List<DaPingMonitorRowVO.ExtendedAlarmRow> selectFishVisionAlarms(@Param("tenantId") long tenantId, @Param("depts") List<Long> depts, @Param("id") Long id);
 
-    @Select("SELECT id, 'person' AS category, IFNULL(title, alarm_type) AS title, " +
+    @Select("<script>SELECT id, dept_id AS deptId, 'person' AS category, IFNULL(title, alarm_type) AS title, " +
             "  IFNULL(message, '') AS message, IFNULL(suggestion, '') AS suggestion, " +
             "  IFNULL(alarm_level, 'priority') AS level, IFNULL(alarm_status, 'pending') AS status, " +
             "  IFNULL(location, '') AS location, IFNULL(owner_name, '') AS owner, " +
             "  DATE_FORMAT(IFNULL(alarm_time, create_time), '%Y-%m-%d %H:%i:%s') AS alarmTime " +
-            "FROM zk_access_alarm WHERE deleted = 0 " +
-            "ORDER BY IFNULL(alarm_time, create_time) DESC LIMIT 100")
-    List<DaPingMonitorRowVO.ExtendedAlarmRow> selectAccessAlarms();
+            "FROM zk_access_alarm WHERE deleted = 0 AND tenant_id=#{tenantId} " +
+            ALARM_DEPT_FILTER + "<if test='id != null'> AND id=#{id} </if>" +
+            "ORDER BY IFNULL(alarm_time, create_time) DESC LIMIT 100</script>")
+    List<DaPingMonitorRowVO.ExtendedAlarmRow> selectAccessAlarms(@Param("tenantId") long tenantId, @Param("depts") List<Long> depts, @Param("id") Long id);
 
-    @Update("UPDATE zk_access_alarm SET alarm_status = #{status}, " +
+    @Update("<script>UPDATE zk_access_alarm SET alarm_status = #{status}, " +
             "owner_name = CASE WHEN #{ownerName} IS NULL OR #{ownerName} = '' THEN owner_name ELSE #{ownerName} END, " +
-            "update_time = NOW() WHERE id = #{id} AND deleted = 0")
-    int updateAccessAlarmStatus(@Param("id") Long id, @Param("status") String status, @Param("ownerName") String ownerName);
+            "update_time = NOW() WHERE id = #{id} AND deleted = 0 AND tenant_id=#{tenantId} " + ALARM_DEPT_FILTER + "</script>")
+    int updateAccessAlarmStatus(@Param("id") Long id, @Param("status") String status, @Param("ownerName") String ownerName, @Param("tenantId") long tenantId, @Param("depts") List<Long> depts);
 
-    @Update("UPDATE zk_fish_vision_alarm SET alarm_status = #{status}, " +
-            "update_time = NOW() WHERE id = #{id} AND deleted = 0")
-    int updateFishVisionAlarmStatus(@Param("id") Long id, @Param("status") String status);
+    @Update("<script>UPDATE zk_fish_vision_alarm SET alarm_status = #{status}, " +
+            "update_time = NOW() WHERE id = #{id} AND deleted = 0 AND tenant_id=#{tenantId} " + ALARM_DEPT_FILTER + "</script>")
+    int updateFishVisionAlarmStatus(@Param("id") Long id, @Param("status") String status, @Param("tenantId") long tenantId, @Param("depts") List<Long> depts);
 
 }

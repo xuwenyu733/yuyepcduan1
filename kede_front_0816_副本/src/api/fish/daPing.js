@@ -59,7 +59,7 @@ export function getExtendedAlarms(params = {}) {
   return request({
     url: '/fish/zk-pond-warn/getExtendedAlarms',
     method: 'get',
-    params: withUserDeptParams(params),
+    params,
     silent: true,
     hideErrorMessage: true
   })

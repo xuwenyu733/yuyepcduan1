@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.exception.CommonException;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.module.fish.controller.admin.zkbiologycapital.ZkBiologyCapitalController;
@@ -100,6 +101,7 @@ public class ZkDataReviseController {
     private ZkFishOperationLogController zkFishOperationLogController;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:create')")
     @Operation(summary = "创建数据修正记录")
     public CommonResult<Long> createZkDataRevise(@Valid @RequestBody ZkDataReviseCreateReqVO createReqVO) {
         createReqVO.build_reviseTypeName();
@@ -113,6 +115,7 @@ public class ZkDataReviseController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:update')")
     @Operation(summary = "更新数据修正记录")
     public CommonResult<Boolean> updateZkDataRevise(@Valid @RequestBody ZkDataReviseUpdateReqVO updateReqVO) {
         transactions.executeWithoutResult(status -> updateRevision(updateReqVO));
@@ -420,6 +423,7 @@ public class ZkDataReviseController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:delete')")
     @Operation(summary = "删除数据修正记录")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkDataRevise(@RequestParam("id") Long id) {
@@ -428,6 +432,7 @@ public class ZkDataReviseController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:query')")
     @Operation(summary = "获得数据修正记录")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkDataReviseRespVO> getZkDataRevise(@RequestParam("id") Long id) {
@@ -436,6 +441,7 @@ public class ZkDataReviseController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:query')")
     @Operation(summary = "获得数据修正记录列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkDataReviseRespVO>> getZkDataReviseList(@RequestParam("ids") Collection<Long> ids) {
@@ -444,6 +450,7 @@ public class ZkDataReviseController {
     }
 
     @GetMapping("/page")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:query')")
     @Operation(summary = "获得数据修正记录分页")
     public CommonResult<PageResult<ZkDataReviseRespVO>> getZkDataRevisePage(@Valid ZkDataRevisePageReqVO pageVO) {
         PageResult<ZkDataReviseDO> pageResult = zkDataReviseService.getZkDataRevisePage(pageVO);
@@ -451,6 +458,7 @@ public class ZkDataReviseController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-data-revise:export')")
     @Operation(summary = "导出数据修正记录 Excel")
     public void exportZkDataReviseExcel(@Valid ZkDataReviseExportReqVO exportReqVO,
               HttpServletResponse response) throws IOException {

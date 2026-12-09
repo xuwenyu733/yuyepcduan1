@@ -14,7 +14,7 @@ import {
   loadZkDeviceAlarms as loadZkDeviceAlarmsShared,
   toOverviewAlert
 } from '@/utils/zkAlarmShared'
-import { isUserDeptScopeDenied, isAlarmInUserSiteScope, peekSharedSiteOptions } from '@/utils/siteOptions'
+import auth from '@/plugins/auth'
 
 export { ZK_ALARM_PAGE_SIZE, toOverviewAlert }
 
@@ -78,7 +78,7 @@ export async function loadOverviewAlerts() {
   }
 }
 
-function mapExtendedRow(row, category, prefix) {
+export function mapExtendedRow(row, category, prefix) {
   if (!row) return null
   const id = row.id
   const statusRaw = String(row.status || row.alarmStatus || 'pending').toLowerCase()
@@ -108,12 +108,13 @@ function mapExtendedRow(row, category, prefix) {
     resolution: '',
     source_task_code: '',
     _raw: row,
+    deptId: row.deptId,
     _readonlyExt: true
   }
 }
 
 async function loadExtendedAlarmsSafe() {
-  if (isUserDeptScopeDenied()) return []
+  if (!auth.hasPermi('pl:zk-device-alarm:query')) return []
   try {
     const res = await getExtendedAlarms()
     const payload = (res && (res.code === 0 || res.code === 200) && res.data) || res || {}
@@ -128,16 +129,6 @@ async function loadExtendedAlarmsSafe() {
 }
 
 async function loadAll(force) {
-  if (isUserDeptScopeDenied()) {
-    return {
-      alarms: [],
-      tasks: [],
-      locations: [],
-      thresholds: [],
-      serverTime: new Date().toISOString(),
-      _errors: []
-    }
-  }
   const [{ alarms, errors }, extra] = await Promise.all([
     loadZkDeviceAlarms(force),
     loadExtendedAlarmsSafe()
@@ -154,20 +145,8 @@ async function loadAll(force) {
       seen[k] = true
     }
   })
-  const siteOpts = peekSharedSiteOptions()
-  const scoped = list.filter(function (a) {
-    return isAlarmInUserSiteScope({
-      workshop: a.workshop,
-      workshopName: a.workshop,
-      system: a.system_name,
-      system_name: a.system_name,
-      pondSystemName: a.system_name,
-      deptId: a.deptId != null ? a.deptId : a.dept_id,
-      dept_id: a.deptId != null ? a.deptId : a.dept_id
-    }, siteOpts)
-  })
   return {
-    alarms: scoped,
+    alarms: list,
     tasks: [],
     locations: [],
     thresholds: [],

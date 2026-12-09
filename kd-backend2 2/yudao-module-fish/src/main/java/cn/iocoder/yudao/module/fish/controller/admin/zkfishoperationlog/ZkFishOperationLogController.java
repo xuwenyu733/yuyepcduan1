@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.common.util.easy.StringUtil;
@@ -87,12 +88,14 @@ public class ZkFishOperationLogController {
     private ZkPondService zkPondService;
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:create')")
     @Operation(summary = "创建鱼苗统计")
     public CommonResult<Long> createZkFishOperationLog(@Valid @RequestBody ZkFishOperationLogCreateReqVO createReqVO) {
         return success(zkFishOperationLogService.createZkFishOperationLog(createReqVO));
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:update')")
     @Operation(summary = "更新鱼苗统计")
     public CommonResult<Boolean> updateZkFishOperationLog(@Valid @RequestBody ZkFishOperationLogUpdateReqVO updateReqVO) {
         zkFishOperationLogService.updateZkFishOperationLog(updateReqVO);
@@ -100,6 +103,7 @@ public class ZkFishOperationLogController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:delete')")
     @Operation(summary = "删除鱼苗统计")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkFishOperationLog(@RequestParam("id") Long id) {
@@ -108,6 +112,7 @@ public class ZkFishOperationLogController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:query')")
     @Operation(summary = "获得鱼苗统计")
     @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkFishOperationLogRespVO> getZkFishOperationLog(@RequestParam("id") Long id) {
@@ -116,6 +121,7 @@ public class ZkFishOperationLogController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:query')")
     @Operation(summary = "获得鱼苗统计列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkFishOperationLogRespVO>> getZkFishOperationLogList(@RequestParam("ids") Collection<Long> ids) {
@@ -236,6 +242,7 @@ public class ZkFishOperationLogController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-fish-operation-log:export')")
     @Operation(summary = "导出鱼苗统计 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkFishOperationLogExcel(@Valid ZkFishOperationLogExportReqVO exportReqVO,

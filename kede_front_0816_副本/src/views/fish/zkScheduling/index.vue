@@ -302,6 +302,10 @@ export default {
     // console.log(`=============>schedulingTypeList:${JSON.stringify(this.schedulingTypeList)}`);
   },
   watch: {
+    '$route.query.scheduleId'() {
+      this.queryParams.pageNo = 1;
+      this.getList();
+    },
     'form.selectDayType': {
       handler(newV, oldV) {
         let tempList = this.useDayList;
@@ -387,11 +391,14 @@ export default {
     /** 查询列表 */
     getList() {
       this.loading = true;
-      // 执行查询
-      getZkSchedulingPage(this.queryParams).then(response => {
-        this.list = response.data.list;
-        this.total = response.data.total;
-        this.loading = false;
+      const id = this.$route.query.scheduleId;
+      const request = id ? getZkScheduling(id) : getZkSchedulingPage(this.queryParams);
+      return request.then(({ data }) => {
+        if (id !== this.$route.query.scheduleId) return;
+        this.list = id ? (data ? [data] : []) : data.list;
+        this.total = id ? this.list.length : data.total;
+      }).finally(() => {
+        if (id === this.$route.query.scheduleId) this.loading = false;
       });
     },
     /** 查询列表 */

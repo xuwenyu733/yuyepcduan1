@@ -1,5 +1,7 @@
 package cn.iocoder.yudao.module.fish.service.zktask;
 
+import cn.iocoder.yudao.module.fish.service.FishManagementScope;
+import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
@@ -10,8 +12,6 @@ import cn.iocoder.yudao.module.fish.service.zkpond.ZkPondService;
 import cn.iocoder.yudao.module.fish.service.zkschedulingtype.ZkSchedulingTypeService;
 import cn.iocoder.yudao.module.fish.service.zktaskdetail.TaskDetailService;
 import cn.iocoder.yudao.module.fish.utils.QueryUtil;
-import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
-import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,7 +44,9 @@ public class ZkTaskServiceImpl implements ZkTaskService {
     @Resource
     private ZkTaskMapper zkTaskMapper;
     @Autowired
-    private AdminUserApi adminUserApi;
+    private PermissionApi permissions;
+    @Autowired
+    private FishManagementScope management;
 
     @Autowired
     private ZkSchedulingTypeService zkSchedulingTypeService;
@@ -97,8 +99,10 @@ public class ZkTaskServiceImpl implements ZkTaskService {
 
     @Override
     public PageResult<ZkTaskDO> getZkTaskPage(ZkTaskPageReqVO pageReqVO) {
-        AdminUserRespDTO adminUserRespDTO = adminUserApi.getUser(SecurityFrameworkUtils.getLoginUserId());
-        return zkTaskMapper.selectPage(pageReqVO.build_adminUserRespDTO(adminUserRespDTO));
+        long userId = SecurityFrameworkUtils.getLoginUserId();
+        boolean canViewTeam = Boolean.TRUE.equals(permissions.getDeptDataPermission(userId).getAll())
+                || management.isSupervisor(userId);
+        return zkTaskMapper.selectPage(pageReqVO, userId, canViewTeam);
     }
 
     @Override

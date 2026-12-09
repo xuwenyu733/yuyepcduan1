@@ -131,10 +131,7 @@ public class ZkDeviceAlarmServiceImpl implements ZkDeviceAlarmService {
 
     @Override
     public PageResult<ZkDeviceAlarmDO> getZkDeviceAlarmPage(ZkDeviceAlarmPageReqVO pageReqVO) {
-        pageReqVO.setDeptIds(deptScopeSupport.resolveDeptIds(pageReqVO.getDeptId()));
-        if (deptScopeSupport.isDeniedScope(pageReqVO.getDeptIds())) {
-            return PageResult.empty();
-        }
+        pageReqVO.setDeptIds(requestedDepts(pageReqVO.getDeptId()));
         PageResult<ZkDeviceAlarmDO> pageResult = zkDeviceAlarmMapper.selectPage(pageReqVO);
 
         // 对结果列表按照 warnType 进行升序排序
@@ -149,20 +146,20 @@ public class ZkDeviceAlarmServiceImpl implements ZkDeviceAlarmService {
 
     @Override
     public List<ZkDeviceAlarmDO> getZkDeviceAlarmList(ZkDeviceAlarmExportReqVO exportReqVO) {
-        exportReqVO.setDeptIds(deptScopeSupport.resolveDeptIds(exportReqVO.getDeptId()));
-        if (deptScopeSupport.isDeniedScope(exportReqVO.getDeptIds())) {
-            return Collections.emptyList();
-        }
+        exportReqVO.setDeptIds(requestedDepts(exportReqVO.getDeptId()));
         return zkDeviceAlarmMapper.selectList(exportReqVO);
     }
 
     @Override
     public List<ZkDeviceAlarmDashboardRespVO> getZkDeviceAlarmDashboardList(Long deptId) {
-        List<Long> deptIds = deptScopeSupport.resolveDeptIds(deptId);
-        if (deptScopeSupport.isDeniedScope(deptIds)) {
-            return Collections.emptyList();
-        }
-        return zkDeviceAlarmMapper.selectDashboardList(deptIds);
+        return zkDeviceAlarmMapper.selectDashboardList(requestedDepts(deptId));
+    }
+
+    // 页面选择部门时再收窄；报警表本身由部门权限规则按登录人的真实范围过滤。
+    private List<Long> requestedDepts(Long deptId) {
+        if (deptId == null || deptId <= 0) return null;
+        List<Long> children = baseDeptService.getSubDeptIds(deptId);
+        return children == null || children.isEmpty() ? List.of(deptId) : children;
     }
 
 }

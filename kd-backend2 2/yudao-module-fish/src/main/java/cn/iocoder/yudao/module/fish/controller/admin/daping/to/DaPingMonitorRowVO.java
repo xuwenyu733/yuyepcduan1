@@ -95,6 +95,7 @@ public final class DaPingMonitorRowVO {
 
     @Data
     public static class ExtendedAlarmRow {
+        private Long deptId;
         private Long id;
         private String category;
         private String title;

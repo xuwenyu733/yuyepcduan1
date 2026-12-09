@@ -19,9 +19,8 @@ import cn.iocoder.yudao.module.fish.dal.dataobject.zkdatarevise.ZkDataReviseDO;
 import cn.iocoder.yudao.module.fish.dal.mysql.zkdatarevise.ZkDataReviseMapper;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
-import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
-import cn.iocoder.yudao.module.system.api.user.dto.AdminUserRespDTO;
 import jakarta.annotation.Resource;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -46,17 +45,8 @@ import static cn.iocoder.yudao.module.fish.enums.ErrorCodeConstants.ZK_DATA_REVI
 @Slf4j
 public class ZkDataReviseServiceImpl implements ZkDataReviseService {
 
-    private static final Set<String> PLATFORM_UNSCOPED_ROLES = Set.of(
-            "super_admin", "admin", "super_administrator", "tenant_admin", "ke_admin", "kede_caiwu"
-    );
-    private static final Set<String> BASE_LEADER_ROLES = Set.of(
-            "fzr", "kede_group_leader", "jdfzr", "base_leader", "workshop_leader"
-    );
-
     @Resource
     private ZkDataReviseMapper zkDataReviseMapper;
-    @Resource
-    private AdminUserApi adminUserApi;
     @Resource
     private PermissionApi permissionApi;
     @Resource
@@ -102,7 +92,7 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
     }
 
     private void validateZkDataReviseExists(Long id) {
-        if (zkDataReviseMapper.selectById(id) == null) {
+        if (getZkDataRevise(id) == null) {
             throw exception(ZK_DATA_REVISE_NOT_EXISTS);
         }
     }
@@ -110,20 +100,31 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
     @Override
     @DataPermission(enable = false)
     public ZkDataReviseDO getForUpdate(Long id) {
-        return zkDataReviseMapper.selectOne(new LambdaQueryWrapperX<ZkDataReviseDO>()
-                .eq(ZkDataReviseDO::getId, id).last("FOR UPDATE"));
+        LambdaQueryWrapperX<ZkDataReviseDO> wrapper = new LambdaQueryWrapperX<>();
+        wrapper.eq(ZkDataReviseDO::getId, id);
+        applyBaseLeaderScope(wrapper);
+        ZkDataReviseDO record = zkDataReviseMapper.selectOne(wrapper.last("FOR UPDATE"));
+        if (record == null) throw exception(ZK_DATA_REVISE_NOT_EXISTS);
+        return record;
     }
 
     @Override
     @DataPermission(enable = false)
     public ZkDataReviseDO getZkDataRevise(Long id) {
-        return zkDataReviseMapper.selectById(id);
+        LambdaQueryWrapperX<ZkDataReviseDO> wrapper = new LambdaQueryWrapperX<>();
+        wrapper.eq(ZkDataReviseDO::getId, id);
+        applyBaseLeaderScope(wrapper);
+        return zkDataReviseMapper.selectOne(wrapper);
     }
 
     @Override
     @DataPermission(enable = false)
     public List<ZkDataReviseDO> getZkDataReviseList(Collection<Long> ids) {
-        return zkDataReviseMapper.selectBatchIds(ids);
+        if (ids == null || ids.isEmpty()) return Collections.emptyList();
+        LambdaQueryWrapperX<ZkDataReviseDO> wrapper = new LambdaQueryWrapperX<>();
+        wrapper.in(ZkDataReviseDO::getId, ids);
+        applyBaseLeaderScope(wrapper);
+        return zkDataReviseMapper.selectList(wrapper);
     }
 
     @Override
@@ -200,120 +201,29 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
     private void applyBaseLeaderScope(LambdaQueryWrapperX<ZkDataReviseDO> wrapper) {
         Long loginUserId = SecurityFrameworkUtils.getLoginUserId();
         if (loginUserId == null) {
+            wrapper.apply("1=0");
             return;
         }
-        try {
-            List<String> roleCodes = jdbc.queryForList(
-                    "SELECT LOWER(sr.code) FROM system_user_role sur " +
-                    "INNER JOIN system_role sr ON sr.id = sur.role_id AND sr.deleted = 0 AND sr.status = 0 " +
-                    "WHERE sur.user_id = ? AND sur.deleted = 0",
-                    String.class, loginUserId
-            );
-            for (String code : roleCodes) {
-                if (code != null && PLATFORM_UNSCOPED_ROLES.contains(code.trim())) {
-                    return; // 全站可见
-                }
-            }
-
-            Set<Long> visibleDeptIds = new LinkedHashSet<>();
-            boolean allowSelf = true;
-            DeptDataPermissionRespDTO deptPerm = permissionApi.getDeptDataPermission(loginUserId);
-            if (deptPerm != null) {
-                if (Boolean.TRUE.equals(deptPerm.getAll())) {
-                    return;
-                }
-                if (deptPerm.getDeptIds() != null) {
-                    visibleDeptIds.addAll(deptPerm.getDeptIds());
-                }
-                allowSelf = Boolean.TRUE.equals(deptPerm.getSelf()) || visibleDeptIds.isEmpty();
-            }
-
-            // 查询用户自身归属部门及该用户作为 leader_user_id 负责的基地/部门
-            AdminUserRespDTO user = adminUserApi.getUser(loginUserId);
-            Long userDeptId = user != null ? user.getDeptId() : null;
-            List<Long> ledDeptIds = jdbc.queryForList(
-                    "SELECT id FROM system_dept WHERE deleted = 0 AND status = 0 AND leader_user_id = ?",
-                    Long.class, loginUserId
-            );
-            boolean isBaseOrGroupLeader = (ledDeptIds != null && !ledDeptIds.isEmpty())
-                    || roleCodes.stream().filter(Objects::nonNull).anyMatch(c -> BASE_LEADER_ROLES.contains(c.trim()));
-
-            Set<Long> rootDeptSeeds = new LinkedHashSet<>();
-            if (ledDeptIds != null) {
-                rootDeptSeeds.addAll(ledDeptIds);
-            }
-            if (isBaseOrGroupLeader && userDeptId != null) {
-                rootDeptSeeds.add(userDeptId);
-                // 若负责人归属在某基地的子部门或基地本身，展开其所负责部门及自身部门的所有子部门
-            }
-            if (!rootDeptSeeds.isEmpty()) {
-                visibleDeptIds.addAll(expandDeptAndChildren(rootDeptSeeds));
-            }
-
-            if (visibleDeptIds.isEmpty()) {
-                wrapper.eq(ZkDataReviseDO::getUserId, loginUserId);
-                return;
-            }
-
-            // 同时匹配记录上的 dept_id 以及关联存塘鱼池/车间归属在该基地范围内的记录
-            List<Long> pondIdsInScope = queryPondIdsByDeptIds(visibleDeptIds);
-            final Set<Long> finalDepts = visibleDeptIds;
-            final List<Long> finalPonds = pondIdsInScope;
-            final boolean includeSelf = allowSelf;
-            wrapper.and(w -> {
-                w.in(ZkDataReviseDO::getDeptId, finalDepts);
-                if (!finalPonds.isEmpty()) {
-                    w.or().in(ZkDataReviseDO::getPondId, finalPonds);
-                }
-                if (includeSelf) {
-                    w.or().eq(ZkDataReviseDO::getUserId, loginUserId);
-                }
-            });
-        } catch (Exception e) {
-            log.warn("[ZkDataReviseServiceImpl] applyBaseLeaderScope fallback for userId={}: {}", loginUserId, e.getMessage());
+        // 系统权限服务已合并多个角色和用户实际负责部门的子树。
+        DeptDataPermissionRespDTO scope = permissionApi.getDeptDataPermission(loginUserId);
+        if (Boolean.TRUE.equals(scope.getAll())) return;
+        Set<Long> departments = new HashSet<>(scope.getDeptIds());
+        departments.remove(null);
+        boolean self = Boolean.TRUE.equals(scope.getSelf());
+        if (departments.isEmpty()) {
+            if (self) wrapper.eq(ZkDataReviseDO::getUserId, loginUserId);
+            else wrapper.apply("1=0");
+            return;
         }
-    }
-
-    private Set<Long> expandDeptAndChildren(Collection<Long> seedDeptIds) {
-        Set<Long> result = new LinkedHashSet<>();
-        if (seedDeptIds == null || seedDeptIds.isEmpty()) {
-            return result;
-        }
-        List<Map<String, Object>> allDepts = jdbc.queryForList(
-                "SELECT id, parent_id FROM system_dept WHERE deleted = 0"
-        );
-        Map<Long, List<Long>> childrenByParent = new HashMap<>();
-        for (Map<String, Object> row : allDepts) {
-            Long id = toLong(row.get("id"));
-            Long pid = toLong(row.get("parent_id"));
-            if (id != null && pid != null) {
-                childrenByParent.computeIfAbsent(pid, k -> new ArrayList<>()).add(id);
-            }
-        }
-        Deque<Long> queue = new ArrayDeque<>(seedDeptIds);
-        while (!queue.isEmpty()) {
-            Long cur = queue.poll();
-            if (cur == null || !result.add(cur)) {
-                continue;
-            }
-            List<Long> kids = childrenByParent.get(cur);
-            if (kids != null) {
-                queue.addAll(kids);
-            }
-        }
-        return result;
-    }
-
-    private List<Long> queryPondIdsByDeptIds(Set<Long> deptIds) {
-        if (deptIds == null || deptIds.isEmpty()) {
-            return Collections.emptyList();
-        }
-        String inSql = joinLongs(deptIds);
-        return jdbc.queryForList(
-                "SELECT id FROM zk_pond WHERE deleted = 0 AND (dept_id IN (" + inSql + ") " +
-                "OR workshop_id IN (SELECT id FROM zk_workshop WHERE deleted = 0 AND dept_id IN (" + inSql + ")))",
-                Long.class
-        );
+        // 使用业务鱼池及车间的实际归属；旧记录没有关联对象时才使用记录本身的部门。
+        String ids = departments.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(","));
+        String department = "COALESCE((SELECT COALESCE(p.dept_id,w.dept_id) FROM zk_pond p " +
+                "LEFT JOIN zk_workshop w ON w.id=p.workshop_id AND w.tenant_id=p.tenant_id AND w.deleted=0 " +
+                "WHERE p.id=zk_data_revise.pond_id AND p.tenant_id=zk_data_revise.tenant_id AND p.deleted=0),zk_data_revise.dept_id)";
+        wrapper.and(w -> {
+            w.apply(department + " IN (" + ids + ")");
+            if (self) w.or().eq(ZkDataReviseDO::getUserId, loginUserId);
+        });
     }
 
     /**
@@ -321,6 +231,7 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
      * 保证基地负责人能够完整看到本基地历史及新增的所有修正记录。
      */
     private void healHistoricalDataReviseRecords() {
+        long tenant = TenantContextHolder.getRequiredTenantId();
         try {
             // 1. 修正历史通过「数据修正记录 -> 新增」录入时 pond_id 被误填为 bus_id 的记录
             jdbc.update(
@@ -331,8 +242,8 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
                     "    r.pond_detail_num = COALESCE(NULLIF(r.pond_detail_num, ''), d.pond_detail_num), " +
                     "    r.workshop_id = COALESCE(r.workshop_id, d.workshop_id), " +
                     "    r.workshop_name = COALESCE(NULLIF(r.workshop_name, ''), d.workshop_name) " +
-                    "WHERE r.deleted = 0 AND r.revise_type IN ('1','2','3') AND r.bus_id IS NOT NULL " +
-                    "  AND d.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> d.pond_id))"
+                    "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.revise_type IN ('1','2','3') AND r.bus_id IS NOT NULL " +
+                    "  AND d.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> d.pond_id))", tenant
             );
             jdbc.update(
                     "UPDATE zk_data_revise r " +
@@ -342,37 +253,37 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
                     "    r.pond_detail_num = COALESCE(NULLIF(r.pond_detail_num, ''), f.pond_detail_num), " +
                     "    r.workshop_id = COALESCE(r.workshop_id, f.workshop_id), " +
                     "    r.workshop_name = COALESCE(NULLIF(r.workshop_name, ''), f.workshop_name) " +
-                    "WHERE r.deleted = 0 AND r.revise_type = '4' AND r.bus_id IS NOT NULL " +
-                    "  AND f.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> f.pond_id))"
+                    "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.revise_type = '4' AND r.bus_id IS NOT NULL " +
+                    "  AND f.pond_id IS NOT NULL AND (r.pond_id IS NULL OR (r.pond_id = r.bus_id AND r.pond_id <> f.pond_id))", tenant
             );
             jdbc.update(
                     "UPDATE zk_data_revise r " +
                     "SET r.pond_id = r.bus_id " +
-                    "WHERE r.deleted = 0 AND r.revise_type = '5' AND r.pond_id IS NULL AND r.bus_id IS NOT NULL"
+                    "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.revise_type = '5' AND r.pond_id IS NULL AND r.bus_id IS NOT NULL", tenant
             );
             // 2. 优先按关联鱼池归属部门回填 dept_id，其次按车间部门，最后按操作人部门
             Integer missingDept = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM zk_data_revise WHERE deleted = 0 AND dept_id IS NULL",
-                    Integer.class
+                    "SELECT COUNT(*) FROM zk_data_revise WHERE tenant_id = ? AND deleted = 0 AND dept_id IS NULL",
+                    Integer.class, tenant
             );
             if (missingDept != null && missingDept > 0) {
                 jdbc.update(
                         "UPDATE zk_data_revise r " +
-                        "INNER JOIN zk_pond p ON p.id = r.pond_id " +
+                        "INNER JOIN zk_pond p ON p.id = r.pond_id AND p.tenant_id=r.tenant_id " +
                         "SET r.dept_id = p.dept_id " +
-                        "WHERE r.deleted = 0 AND r.dept_id IS NULL AND p.dept_id IS NOT NULL"
+                        "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.dept_id IS NULL AND p.dept_id IS NOT NULL", tenant
                 );
                 jdbc.update(
                         "UPDATE zk_data_revise r " +
-                        "INNER JOIN zk_workshop w ON w.id = r.workshop_id " +
+                        "INNER JOIN zk_workshop w ON w.id = r.workshop_id AND w.tenant_id=r.tenant_id " +
                         "SET r.dept_id = w.dept_id " +
-                        "WHERE r.deleted = 0 AND r.dept_id IS NULL AND w.dept_id IS NOT NULL"
+                        "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.dept_id IS NULL AND w.dept_id IS NOT NULL", tenant
                 );
                 jdbc.update(
                         "UPDATE zk_data_revise r " +
-                        "INNER JOIN system_users u ON u.id = r.user_id " +
+                        "INNER JOIN system_users u ON u.id = r.user_id AND u.tenant_id=r.tenant_id " +
                         "SET r.dept_id = u.dept_id " +
-                        "WHERE r.deleted = 0 AND r.dept_id IS NULL AND u.dept_id IS NOT NULL"
+                        "WHERE r.tenant_id = ? AND r.deleted = 0 AND r.dept_id IS NULL AND u.dept_id IS NOT NULL", tenant
                 );
             }
         } catch (Exception e) {
@@ -402,15 +313,15 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
                         DataReviseTypeEnum.DEAD.getReviseType(),
                         DataReviseTypeEnum.SPLIT.getReviseType())) {
                     List<Long> pids = jdbc.queryForList(
-                            "SELECT pond_id FROM zk_pond_fish_detail WHERE id = ? LIMIT 1",
-                            Long.class, revise.getBusId());
+                            "SELECT pond_id FROM zk_pond_fish_detail WHERE id = ? AND tenant_id = ? AND deleted = 0 LIMIT 1",
+                            Long.class, revise.getBusId(), TenantContextHolder.getRequiredTenantId());
                     if (!pids.isEmpty() && pids.get(0) != null) {
                         revise.setPondId(pids.get(0));
                     }
                 } else if (StringUtils.equals(DataReviseTypeEnum.FEED.getReviseType(), revise.getReviseType())) {
                     List<Long> pids = jdbc.queryForList(
-                            "SELECT pond_id FROM zk_feeding_log WHERE id = ? LIMIT 1",
-                            Long.class, revise.getBusId());
+                            "SELECT pond_id FROM zk_feeding_log WHERE id = ? AND tenant_id = ? AND deleted = 0 LIMIT 1",
+                            Long.class, revise.getBusId(), TenantContextHolder.getRequiredTenantId());
                     if (!pids.isEmpty() && pids.get(0) != null) {
                         revise.setPondId(pids.get(0));
                     }
@@ -420,8 +331,8 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
             if (revise.getPondId() != null) {
                 List<Map<String, Object>> ponds = jdbc.queryForList(
                         "SELECT workshop_id, workshop_name, pond_system_id, pond_system_name, pond_num, pond_name, pond_detail_num, dept_id " +
-                        "FROM zk_pond WHERE id = ? LIMIT 1",
-                        revise.getPondId()
+                        "FROM zk_pond WHERE id = ? AND tenant_id = ? AND deleted = 0 LIMIT 1",
+                        revise.getPondId(), TenantContextHolder.getRequiredTenantId()
                 );
                 if (!ponds.isEmpty()) {
                     Map<String, Object> p = ponds.get(0);
@@ -440,8 +351,8 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
             }
             if (revise.getDeptId() == null && revise.getWorkshopId() != null) {
                 List<Long> wsDepts = jdbc.queryForList(
-                        "SELECT dept_id FROM zk_workshop WHERE id = ? AND dept_id IS NOT NULL LIMIT 1",
-                        Long.class, revise.getWorkshopId());
+                        "SELECT dept_id FROM zk_workshop WHERE id = ? AND tenant_id = ? AND deleted = 0 AND dept_id IS NOT NULL LIMIT 1",
+                        Long.class, revise.getWorkshopId(), TenantContextHolder.getRequiredTenantId());
                 if (!wsDepts.isEmpty() && wsDepts.get(0) != null) {
                     revise.setDeptId(wsDepts.get(0));
                 }
@@ -570,16 +481,6 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
 
     private static String asStr(Object v) {
         return v == null ? null : v.toString();
-    }
-
-    private static String joinLongs(Collection<Long> ids) {
-        StringBuilder sb = new StringBuilder();
-        for (Long id : ids) {
-            if (id == null) continue;
-            if (sb.length() > 0) sb.append(',');
-            sb.append(id);
-        }
-        return sb.toString();
     }
 
     public void filterInfo(Long userId, Long deptId, ZkDataReviseDO zkDataRevise) {

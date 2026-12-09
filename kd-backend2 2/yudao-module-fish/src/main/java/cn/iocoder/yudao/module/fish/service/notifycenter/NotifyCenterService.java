@@ -1,5 +1,9 @@
 package cn.iocoder.yudao.module.fish.service.notifycenter;
 
+import cn.iocoder.yudao.module.fish.service.FishManagementScope;
+import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
+import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
+import cn.iocoder.yudao.module.fish.service.ApplicationReviewAccess;
 import cn.iocoder.yudao.framework.common.enums.UserTypeEnum;
 import cn.iocoder.yudao.framework.datapermission.core.annotation.DataPermission;
 import cn.iocoder.yudao.framework.redis.core.PlusRedisService;
@@ -35,6 +39,13 @@ public class NotifyCenterService {
     private static final long READ_EXPIRE_SECONDS = TimeUnit.DAYS.toSeconds(30);
 
     private final JdbcTemplate jdbc;
+
+    @Resource
+    private PermissionApi permissions;
+    @Resource
+    private ApplicationReviewAccess applicationReview;
+    @Resource
+    private FishManagementScope management;
 
     @Resource
     private NotifyMessageService notifyMessageService;
@@ -89,98 +100,13 @@ public class NotifyCenterService {
         UserScope scope = new UserScope();
         scope.userId = userId;
         scope.tenantId = tenantId;
-        try {
-            List<Map<String, Object>> users = jdbc.queryForList(
-                    "SELECT id, nickname, dept_id FROM system_users WHERE id = ? AND deleted = b'0'",
-                    userId);
-            if (!users.isEmpty()) {
-                Object d = users.get(0).get("dept_id");
-                if (d instanceof Number) {
-                    scope.userDeptId = ((Number) d).longValue();
-                }
-                scope.nickname = Objects.toString(users.get(0).get("nickname"), "");
-            }
-
-            List<Map<String, Object>> roles = jdbc.queryForList(
-                    "SELECT sr.code, sr.data_scope, sr.data_scope_dept_ids " +
-                            "FROM system_user_role sur " +
-                            "INNER JOIN system_role sr ON sr.id = sur.role_id " +
-                            "WHERE sur.user_id = ? AND sur.deleted = b'0' AND sr.deleted = b'0' AND sr.status = 0",
-                    userId);
-            for (Map<String, Object> r : roles) {
-                String code = Objects.toString(r.get("code"), "").trim().toLowerCase();
-                if (!code.isEmpty()) {
-                    scope.roleCodes.add(code);
-                }
-                Object dsObj = r.get("data_scope");
-                int ds = dsObj instanceof Number ? ((Number) dsObj).intValue() : 0;
-                if (ds == 1) {
-                    scope.allScope = true;
-                }
-            }
-
-            if (scope.roleCodes.contains("super_admin")
-                    || scope.roleCodes.contains("tenant_admin")
-                    || scope.roleCodes.contains("admin")) {
-                scope.allScope = true;
-                scope.approver = true;
-            }
-            if (scope.roleCodes.contains("ke_admin")
-                    || scope.roleCodes.contains("kede_group_leader")
-                    || scope.roleCodes.contains("fzr")) {
-                scope.approver = true;
-            }
-            if ((scope.roleCodes.contains("ke_admin") || scope.roleCodes.contains("kede_caiwu"))
-                    && (scope.userDeptId == null || scope.userDeptId == 100L)) {
-                scope.allScope = true;
-            }
-
-            // 加载租户全部未删除部门，展开子部门与负责人部门
-            List<Map<String, Object>> allDepts = jdbc.queryForList(
-                    "SELECT id, parent_id, leader_user_id FROM system_dept WHERE deleted = b'0'");
-            Set<Long> seedDepts = new HashSet<>();
-            if (scope.userDeptId != null && scope.userDeptId > 0) {
-                seedDepts.add(scope.userDeptId);
-            }
-            for (Map<String, Object> d : allDepts) {
-                Object lid = d.get("leader_user_id");
-                Object idObj = d.get("id");
-                if (lid instanceof Number && idObj instanceof Number && ((Number) lid).longValue() == userId) {
-                    seedDepts.add(((Number) idObj).longValue());
-                    scope.approver = true;
-                    scope.deptLeader = true;
-                }
-            }
-
-            if (!seedDepts.isEmpty()) {
-                scope.deptIds.addAll(expandChildDepts(allDepts, seedDepts));
-            }
-        } catch (Exception e) {
-            log.warn("解析通知中心用户数据范围异常: {}", e.getMessage());
-        }
+        DeptDataPermissionRespDTO data = permissions.getDeptDataPermission(userId);
+        scope.allScope = Boolean.TRUE.equals(data.getAll());
+        scope.self = Boolean.TRUE.equals(data.getSelf());
+        scope.deptIds.addAll(data.getDeptIds());
+        scope.deptIds.remove(null);
+        scope.approver = management.isSupervisor(userId);
         return scope;
-    }
-
-    private Set<Long> expandChildDepts(List<Map<String, Object>> allDepts, Set<Long> roots) {
-        Set<Long> result = new HashSet<>(roots);
-        boolean added = true;
-        int guard = 0;
-        while (added && guard++ < 15) {
-            added = false;
-            for (Map<String, Object> d : allDepts) {
-                Object idObj = d.get("id");
-                Object pidObj = d.get("parent_id");
-                if (idObj instanceof Number && pidObj instanceof Number) {
-                    long id = ((Number) idObj).longValue();
-                    long pid = ((Number) pidObj).longValue();
-                    if (result.contains(pid) && !result.contains(id)) {
-                        result.add(id);
-                        added = true;
-                    }
-                }
-            }
-        }
-        return result;
     }
 
     @DataPermission(enable = false)
@@ -197,16 +123,29 @@ public class NotifyCenterService {
         Set<String> dedupSignatures = new HashSet<>();
 
         // 1. 原有站内信 system_notify_message
-        collectStationMessages(scope, readKeys, includeRead, items, dedupSignatures);
+        collectStationMessages(scope, readKeys, includeRead, items);
 
         // 2. 上级下发的巡检任务、投喂任务及其他待执行任务 (zk_task + zk_scheduling)
-        collectDispatchedTasks(scope, readKeys, includeRead, items, dedupSignatures);
+        if (management.hasMenuPermission("pl:zk-task:query")) {
+            collectDispatchedTasks(scope, readKeys, includeRead, items);
+        }
+
+        if (management.hasMenuPermission("pl:zk-scheduling:query")) {
+            collectSchedules(scope, readKeys, includeRead, items);
+        }
 
         // 3. 需要审批的任务 (BPM 待办 + 离职申请 + 转正申请 + 请假管理 + 采购申请 + 用药申请)
         collectPendingApprovals(scope, readKeys, includeRead, items, dedupSignatures);
 
         // 4. 各项未处理报警 (zk_device_alarm 设备/水质/鱼类/人员 + zk_pond_warn)
-        collectActiveAlarms(scope, readKeys, includeRead, items);
+        if (management.hasMenuPermission("pl:zk-device-alarm:query")) {
+            collectActiveAlarms(AlarmSource.DEVICE, scope, readKeys, includeRead, items);
+            collectActiveAlarms(AlarmSource.FISH, scope, readKeys, includeRead, items);
+            collectActiveAlarms(AlarmSource.PERSON, scope, readKeys, includeRead, items);
+        }
+        if (management.hasMenuPermission("pl:zk-pond-warn:query")) {
+            collectActiveAlarms(AlarmSource.POND, scope, readKeys, includeRead, items);
+        }
 
         // 排序：未读优先 -> 紧急程度（urgent > priority > normal）-> 时间倒序
         items.sort((a, b) -> {
@@ -353,14 +292,14 @@ public class NotifyCenterService {
     }
 
     private void collectStationMessages(UserScope scope, Set<String> readKeys, boolean includeRead,
-                                        List<Map<String, Object>> out, Set<String> dedup) {
+                                        List<Map<String, Object>> out) {
         try {
             String sql = "SELECT id, template_code, template_nickname, template_content, template_type, " +
                     "read_status, read_time, create_time, notice_url " +
                     "FROM system_notify_message " +
                     "WHERE deleted = b'0' AND tenant_id = ? AND user_id = ? AND user_type = ? " +
                     (includeRead ? "" : "AND read_status = b'0' ") +
-                    "ORDER BY id DESC LIMIT 60";
+                    "ORDER BY id DESC";
             List<Map<String, Object>> rows = jdbc.queryForList(
                     sql, scope.tenantId, scope.userId, UserTypeEnum.ADMIN.getValue());
             for (Map<String, Object> r : rows) {
@@ -371,8 +310,6 @@ public class NotifyCenterService {
 
                 String content = cleanText(Objects.toString(r.get("template_content"), ""));
                 if (content.isEmpty()) continue;
-                String sig = "CONTENT:" + content;
-                if (!dedup.add(sig)) continue;
 
                 String rawUrl = Objects.toString(r.get("notice_url"), "").trim();
                 String targetUrl = !rawUrl.isEmpty() ? rawUrl : inferTargetUrlFromText(content);
@@ -402,12 +339,8 @@ public class NotifyCenterService {
     }
 
     private void collectDispatchedTasks(UserScope scope, Set<String> readKeys, boolean includeRead,
-                                        List<Map<String, Object>> out, Set<String> dedup) {
+                                        List<Map<String, Object>> out) {
         try {
-            // 仅无归属部门且非超管时，不展示跨部门任务
-            if (!scope.allScope && scope.deptIds.isEmpty()) {
-                return;
-            }
             StringBuilder sql = new StringBuilder(
                     "SELECT t.id, t.task_name, t.task_content, t.task_point, t.task_type, t.status, " +
                             "t.scheduling_id, t.task_config_ids, t.priority, t.user_id, t.user_name, " +
@@ -429,7 +362,7 @@ public class NotifyCenterService {
                 sql.append("AND t.user_id = ? ");
                 args.add(scope.userId);
             }
-            sql.append("ORDER BY CASE WHEN t.user_id = ? THEN 0 ELSE 1 END, t.id DESC LIMIT 30");
+            sql.append("ORDER BY CASE WHEN t.user_id = ? THEN 0 ELSE 1 END, t.id DESC");
             args.add(scope.userId);
 
             List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
@@ -469,8 +402,6 @@ public class NotifyCenterService {
                     summary += "（执行人：" + assignee + "）";
                 }
 
-                String sig = "TASK_SIG:" + summary;
-                if (!dedup.add(sig)) continue;
 
                 String taskType = Objects.toString(r.get("task_type"), "");
                 String prio = Objects.toString(r.get("priority"), "").toLowerCase();
@@ -500,6 +431,14 @@ public class NotifyCenterService {
                 out.add(item);
             }
 
+        } catch (Exception e) {
+            log.warn("聚合下发任务通知失败: {}", e.getMessage());
+        }
+    }
+
+    private void collectSchedules(UserScope scope, Set<String> readKeys, boolean includeRead,
+                                  List<Map<String, Object>> out) {
+        try {
             // 补充排班巡检计划（若排班表中有启用但尚未出现在上方任务的巡检项）
             StringBuilder schedSql = new StringBuilder(
                     "SELECT s.id, s.scheduling_name, s.scheduling_content, s.scheduling_time, s.user_name, " +
@@ -518,7 +457,7 @@ public class NotifyCenterService {
                 }
                 schedSql.append(") ");
             }
-            schedSql.append("ORDER BY s.id DESC LIMIT 8");
+            schedSql.append("ORDER BY s.id DESC");
             List<Map<String, Object>> schedRows = jdbc.queryForList(schedSql.toString(), schedArgs.toArray());
             for (Map<String, Object> s : schedRows) {
                 Long sid = ((Number) s.get("id")).longValue();
@@ -530,10 +469,9 @@ public class NotifyCenterService {
                 String sTime = cleanText(Objects.toString(s.get("scheduling_time"), ""));
                 String content = "【巡检排班】" + defaultIfBlank(sName, "日常巡检任务")
                         + (sTime.isEmpty() ? "" : "（巡检时段：" + sTime + "）");
-                if (!dedup.add("SCHED_SIG:" + sName)) continue;
 
                 String sender = defaultIfBlank(Objects.toString(s.get("creator_name"), ""), "排班下发");
-                String targetUrl = "/keyshow/InspectionList";
+                String targetUrl = "/hr/zk-scheduling?scheduleId=" + sid;
 
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", sid);
@@ -551,7 +489,7 @@ public class NotifyCenterService {
                 out.add(item);
             }
         } catch (Exception e) {
-            log.warn("聚合下发任务通知失败: {}", e.getMessage());
+            log.warn("聚合排班通知失败: {}", e.getMessage());
         }
     }
 
@@ -559,46 +497,48 @@ public class NotifyCenterService {
                                          List<Map<String, Object>> out, Set<String> dedup) {
         // 3.1 Flowable BPM 待我审批 (act_ru_task)
         try {
-            String bpmSql = "SELECT rt.ID_ AS task_id, rt.NAME_ AS task_name, rt.PROC_INST_ID_ AS proc_inst_id, " +
-                    "rt.CREATE_TIME_ AS create_time, hp.NAME_ AS proc_name, su.nickname AS starter_name " +
-                    "FROM act_ru_task rt " +
-                    "LEFT JOIN act_hi_procinst hp ON hp.PROC_INST_ID_ = rt.PROC_INST_ID_ " +
-                    "LEFT JOIN system_users su ON CAST(su.id AS CHAR) = hp.START_USER_ID_ AND su.deleted = b'0' " +
-                    "WHERE rt.ASSIGNEE_ = ? " +
-                    "ORDER BY rt.CREATE_TIME_ DESC LIMIT 20";
-            List<Map<String, Object>> bpmRows = jdbc.queryForList(bpmSql, String.valueOf(scope.userId));
-            for (Map<String, Object> r : bpmRows) {
-                String taskId = Objects.toString(r.get("task_id"), "");
-                if (taskId.isEmpty()) continue;
-                String key = "BPM:" + taskId;
-                boolean isRead = readKeys.contains(key);
-                if (!includeRead && isRead) continue;
+            if (management.hasMenuPermission("bpm:task:query", "bpm:process-instance:query")) {
+                String bpmSql = "SELECT rt.ID_ AS task_id, rt.NAME_ AS task_name, rt.PROC_INST_ID_ AS proc_inst_id, " +
+                        "rt.CREATE_TIME_ AS create_time, hp.NAME_ AS proc_name, su.nickname AS starter_name " +
+                        "FROM act_ru_task rt " +
+                        "LEFT JOIN act_hi_procinst hp ON hp.PROC_INST_ID_ = rt.PROC_INST_ID_ " +
+                        "LEFT JOIN system_users su ON CAST(su.id AS CHAR) = hp.START_USER_ID_ AND su.deleted = b'0' " +
+                        "WHERE rt.ASSIGNEE_ = ? " +
+                        "ORDER BY rt.CREATE_TIME_ DESC";
+                List<Map<String, Object>> bpmRows = jdbc.queryForList(bpmSql, String.valueOf(scope.userId));
+                for (Map<String, Object> r : bpmRows) {
+                    String taskId = Objects.toString(r.get("task_id"), "");
+                    if (taskId.isEmpty()) continue;
+                    String key = "BPM:" + taskId;
+                    boolean isRead = readKeys.contains(key);
+                    if (!includeRead && isRead) continue;
 
-                String procInstId = Objects.toString(r.get("proc_inst_id"), "");
-                String procName = defaultIfBlank(Objects.toString(r.get("proc_name"), ""), "流程审批");
-                String taskName = defaultIfBlank(Objects.toString(r.get("task_name"), ""), "待办审批");
-                String starter = defaultIfBlank(Objects.toString(r.get("starter_name"), ""), "申请人");
-                String content = "【待我审批】" + procName + "（节点：" + taskName + "）";
-                if (!dedup.add("BPM_SIG:" + procInstId + ":" + taskId)) continue;
+                    String procInstId = Objects.toString(r.get("proc_inst_id"), "");
+                    String procName = defaultIfBlank(Objects.toString(r.get("proc_name"), ""), "流程审批");
+                    String taskName = defaultIfBlank(Objects.toString(r.get("task_name"), ""), "待办审批");
+                    String starter = defaultIfBlank(Objects.toString(r.get("starter_name"), ""), "申请人");
+                    String content = "【待我审批】" + procName + "（节点：" + taskName + "）";
+                    if (!dedup.add("BPM_SIG:" + procInstId + ":" + taskId)) continue;
 
-                String targetUrl = !procInstId.isEmpty()
-                        ? "/bpm/process-instance/detail?id=" + procInstId
-                        : "/apply/todo";
+                    String targetUrl = !procInstId.isEmpty()
+                            ? "/bpm/process-instance/detail?id=" + procInstId
+                            : "/apply/todo";
 
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("id", taskId);
-                item.put("notifyKey", key);
-                item.put("sourceType", "approval");
-                item.put("categoryLabel", "待办审批");
-                item.put("templateNickname", starter);
-                item.put("templateContent", content);
-                item.put("templateType", 1);
-                item.put("urgency", "priority");
-                item.put("readStatus", isRead);
-                item.put("createTime", toEpochMillis(r.get("create_time")));
-                item.put("noticeUrl", targetUrl);
-                item.put("targetUrl", targetUrl);
-                out.add(item);
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", taskId);
+                    item.put("notifyKey", key);
+                    item.put("sourceType", "approval");
+                    item.put("categoryLabel", "待办审批");
+                    item.put("templateNickname", starter);
+                    item.put("templateContent", content);
+                    item.put("templateType", 1);
+                    item.put("urgency", "priority");
+                    item.put("readStatus", isRead);
+                    item.put("createTime", toEpochMillis(r.get("create_time")));
+                    item.put("noticeUrl", targetUrl);
+                    item.put("targetUrl", targetUrl);
+                    out.add(item);
+                }
             }
         } catch (Exception e) {
             log.debug("查询BPM待办任务跳过: {}", e.getMessage());
@@ -607,11 +547,7 @@ public class NotifyCenterService {
         // 3.2 离职申请待审批 (zk_leave_apply status = 0)
         if (scope.approver || scope.allScope) {
             try {
-                List<Map<String, Object>> leaveRows = jdbc.queryForList(
-                        "SELECT id, apply_no, applicant_name, dept_name, leave_type, expected_leave_date, create_time " +
-                                "FROM zk_leave_apply WHERE tenant_id = ? AND deleted = b'0' AND status = 0 " +
-                                "ORDER BY id DESC LIMIT 15",
-                        scope.tenantId);
+                List<Map<String, Object>> leaveRows = applicationReview.pending(ApplicationReviewAccess.Form.LEAVE);
                 for (Map<String, Object> r : leaveRows) {
                     Long id = ((Number) r.get("id")).longValue();
                     String key = "LEAVE_APPLY:" + id;
@@ -646,11 +582,7 @@ public class NotifyCenterService {
 
             // 3.3 转正申请待审批 (zk_transfer_apply status = 0)
             try {
-                List<Map<String, Object>> transferRows = jdbc.queryForList(
-                        "SELECT id, apply_no, applicant_name, dept_name, expected_regular_date, create_time " +
-                                "FROM zk_transfer_apply WHERE tenant_id = ? AND deleted = b'0' AND status = 0 " +
-                                "ORDER BY id DESC LIMIT 15",
-                        scope.tenantId);
+                List<Map<String, Object>> transferRows = applicationReview.pending(ApplicationReviewAccess.Form.TRANSFER);
                 for (Map<String, Object> r : transferRows) {
                     Long id = ((Number) r.get("id")).longValue();
                     String key = "TRANSFER_APPLY:" + id;
@@ -685,54 +617,56 @@ public class NotifyCenterService {
 
         // 3.4 请假申请待审批 (zk_askfor_leave status = '0')
         try {
-            StringBuilder askSql = new StringBuilder(
-                    "SELECT id, leave_name, leave_content, user_name, process_instance_id, create_time " +
-                            "FROM zk_askfor_leave WHERE deleted = b'0' AND tenant_id = ? AND status = '0' ");
-            List<Object> askArgs = new ArrayList<>();
-            askArgs.add(scope.tenantId);
-            if (!scope.allScope) {
-                if (scope.approver && !scope.deptIds.isEmpty()) {
-                    askSql.append("AND (approve_user_id = ? OR dept_id IN (")
-                            .append(joinLongs(scope.deptIds)).append(")) ");
-                    askArgs.add(scope.userId);
-                } else {
-                    askSql.append("AND approve_user_id = ? ");
-                    askArgs.add(scope.userId);
+            if (management.hasMenuPermission("pl:zk-askfor-leave:query")) {
+                StringBuilder askSql = new StringBuilder(
+                        "SELECT id, leave_name, leave_content, user_name, process_instance_id, create_time " +
+                                "FROM zk_askfor_leave WHERE deleted = b'0' AND tenant_id = ? AND status = '0' ");
+                List<Object> askArgs = new ArrayList<>();
+                askArgs.add(scope.tenantId);
+                if (!scope.allScope) {
+                    if (scope.approver && !scope.deptIds.isEmpty()) {
+                        askSql.append("AND (approve_user_id = ? OR dept_id IN (")
+                                .append(joinLongs(scope.deptIds)).append(")) ");
+                        askArgs.add(scope.userId);
+                    } else {
+                        askSql.append("AND approve_user_id = ? ");
+                        askArgs.add(scope.userId);
+                    }
                 }
-            }
-            askSql.append("ORDER BY id DESC LIMIT 10");
-            List<Map<String, Object>> askRows = jdbc.queryForList(askSql.toString(), askArgs.toArray());
-            for (Map<String, Object> r : askRows) {
-                Long id = ((Number) r.get("id")).longValue();
-                String procInstId = Objects.toString(r.get("process_instance_id"), "").trim();
-                if (!procInstId.isEmpty() && !"null".equals(procInstId) && dedup.contains("BPM_PROC:" + procInstId)) {
-                    continue;
+                askSql.append("ORDER BY id DESC");
+                List<Map<String, Object>> askRows = jdbc.queryForList(askSql.toString(), askArgs.toArray());
+                for (Map<String, Object> r : askRows) {
+                    Long id = ((Number) r.get("id")).longValue();
+                    String procInstId = Objects.toString(r.get("process_instance_id"), "").trim();
+                    if (!procInstId.isEmpty() && !"null".equals(procInstId) && dedup.contains("BPM_PROC:" + procInstId)) {
+                        continue;
+                    }
+                    String key = "ASK_LEAVE:" + id;
+                    boolean isRead = readKeys.contains(key);
+                    if (!includeRead && isRead) continue;
+
+                    String applicant = defaultIfBlank(Objects.toString(r.get("user_name"), ""), "员工");
+                    String leaveName = cleanText(defaultIfBlank(Objects.toString(r.get("leave_name"), ""), "请假申请"));
+                    String content = "【待审批·请假】" + leaveName;
+                    String targetUrl = (!procInstId.isEmpty() && !"null".equals(procInstId))
+                            ? "/bpm/process-instance/detail?id=" + procInstId
+                            : "/apply/zk-askfor-leave";
+
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", id);
+                    item.put("notifyKey", key);
+                    item.put("sourceType", "approval");
+                    item.put("categoryLabel", "待办审批");
+                    item.put("templateNickname", applicant);
+                    item.put("templateContent", content);
+                    item.put("templateType", 1);
+                    item.put("urgency", "priority");
+                    item.put("readStatus", isRead);
+                    item.put("createTime", toEpochMillis(r.get("create_time")));
+                    item.put("noticeUrl", targetUrl);
+                    item.put("targetUrl", targetUrl);
+                    out.add(item);
                 }
-                String key = "ASK_LEAVE:" + id;
-                boolean isRead = readKeys.contains(key);
-                if (!includeRead && isRead) continue;
-
-                String applicant = defaultIfBlank(Objects.toString(r.get("user_name"), ""), "员工");
-                String leaveName = cleanText(defaultIfBlank(Objects.toString(r.get("leave_name"), ""), "请假申请"));
-                String content = "【待审批·请假】" + leaveName;
-                String targetUrl = (!procInstId.isEmpty() && !"null".equals(procInstId))
-                        ? "/bpm/process-instance/detail?id=" + procInstId
-                        : "/apply/zk-askfor-leave";
-
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("id", id);
-                item.put("notifyKey", key);
-                item.put("sourceType", "approval");
-                item.put("categoryLabel", "待办审批");
-                item.put("templateNickname", applicant);
-                item.put("templateContent", content);
-                item.put("templateType", 1);
-                item.put("urgency", "priority");
-                item.put("readStatus", isRead);
-                item.put("createTime", toEpochMillis(r.get("create_time")));
-                item.put("noticeUrl", targetUrl);
-                item.put("targetUrl", targetUrl);
-                out.add(item);
             }
         } catch (Exception e) {
             log.debug("查询请假待办跳过: {}", e.getMessage());
@@ -741,84 +675,88 @@ public class NotifyCenterService {
         // 3.5 采购申请待审核 (erp_purchase_order status = 10) & 用药申请待审核 (zk_use_medicine status = '0')
         if (scope.approver || scope.allScope) {
             try {
-                StringBuilder poSql = new StringBuilder(
-                        "SELECT po.id, po.no, po.remark, po.process_instance_id, po.create_time, su.nickname AS creator_name " +
-                                "FROM erp_purchase_order po " +
-                                "LEFT JOIN system_users su ON CAST(su.id AS CHAR) = po.creator AND su.deleted = b'0' " +
-                                "WHERE po.deleted = b'0' AND po.tenant_id = ? AND po.status = 10 ");
-                List<Object> poArgs = new ArrayList<>();
-                poArgs.add(scope.tenantId);
-                if (!scope.allScope && !scope.deptIds.isEmpty()) {
-                    poSql.append("AND po.dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
-                }
-                poSql.append("ORDER BY po.id DESC LIMIT 10");
-                List<Map<String, Object>> poRows = jdbc.queryForList(poSql.toString(), poArgs.toArray());
-                for (Map<String, Object> r : poRows) {
-                    Long id = ((Number) r.get("id")).longValue();
-                    String key = "PURCHASE_ORDER:" + id;
-                    boolean isRead = readKeys.contains(key);
-                    if (!includeRead && isRead) continue;
+                if (management.hasMenuPermission("erp:purchase-order:query") && (scope.allScope || !scope.deptIds.isEmpty())) {
+                    StringBuilder poSql = new StringBuilder(
+                            "SELECT po.id, po.no, po.remark, po.process_instance_id, po.create_time, su.nickname AS creator_name " +
+                                    "FROM erp_purchase_order po " +
+                                    "LEFT JOIN system_users su ON CAST(su.id AS CHAR) = po.creator AND su.deleted = b'0' " +
+                                    "WHERE po.deleted = b'0' AND po.tenant_id = ? AND po.status = 10 ");
+                    List<Object> poArgs = new ArrayList<>();
+                    poArgs.add(scope.tenantId);
+                    if (!scope.allScope && !scope.deptIds.isEmpty()) {
+                        poSql.append("AND po.dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
+                    }
+                    poSql.append("ORDER BY po.id DESC");
+                    List<Map<String, Object>> poRows = jdbc.queryForList(poSql.toString(), poArgs.toArray());
+                    for (Map<String, Object> r : poRows) {
+                        Long id = ((Number) r.get("id")).longValue();
+                        String key = "PURCHASE_ORDER:" + id;
+                        boolean isRead = readKeys.contains(key);
+                        if (!includeRead && isRead) continue;
 
-                    String no = Objects.toString(r.get("no"), "");
-                    String sender = defaultIfBlank(Objects.toString(r.get("creator_name"), ""), "采购发起人");
-                    String content = "【待审批·采购申请】单号 " + no;
-                    String targetUrl = "/apply/purchase-order";
+                        String no = Objects.toString(r.get("no"), "");
+                        String sender = defaultIfBlank(Objects.toString(r.get("creator_name"), ""), "采购发起人");
+                        String content = "【待审批·采购申请】单号 " + no;
+                        String targetUrl = "/apply/purchase-order";
 
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("id", id);
-                    item.put("notifyKey", key);
-                    item.put("sourceType", "approval");
-                    item.put("categoryLabel", "待办审批");
-                    item.put("templateNickname", sender);
-                    item.put("templateContent", content);
-                    item.put("templateType", 1);
-                    item.put("urgency", "priority");
-                    item.put("readStatus", isRead);
-                    item.put("createTime", toEpochMillis(r.get("create_time")));
-                    item.put("noticeUrl", targetUrl);
-                    item.put("targetUrl", targetUrl);
-                    out.add(item);
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("id", id);
+                        item.put("notifyKey", key);
+                        item.put("sourceType", "approval");
+                        item.put("categoryLabel", "待办审批");
+                        item.put("templateNickname", sender);
+                        item.put("templateContent", content);
+                        item.put("templateType", 1);
+                        item.put("urgency", "priority");
+                        item.put("readStatus", isRead);
+                        item.put("createTime", toEpochMillis(r.get("create_time")));
+                        item.put("noticeUrl", targetUrl);
+                        item.put("targetUrl", targetUrl);
+                        out.add(item);
+                    }
                 }
             } catch (Exception e) {
                 log.debug("查询采购待审批跳过: {}", e.getMessage());
             }
 
             try {
-                StringBuilder medSql = new StringBuilder(
-                        "SELECT id, workshop_name, pond_name, user_name, process_instance_id, create_time " +
-                                "FROM zk_use_medicine WHERE deleted = b'0' AND tenant_id = ? AND status = '0' ");
-                List<Object> medArgs = new ArrayList<>();
-                medArgs.add(scope.tenantId);
-                if (!scope.allScope && !scope.deptIds.isEmpty()) {
-                    medSql.append("AND dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
-                }
-                medSql.append("ORDER BY id DESC LIMIT 10");
-                List<Map<String, Object>> medRows = jdbc.queryForList(medSql.toString(), medArgs.toArray());
-                for (Map<String, Object> r : medRows) {
-                    Long id = ((Number) r.get("id")).longValue();
-                    String key = "USE_MEDICINE:" + id;
-                    boolean isRead = readKeys.contains(key);
-                    if (!includeRead && isRead) continue;
+                if (management.hasMenuPermission("pl:zk-use-medicine:query") && (scope.allScope || !scope.deptIds.isEmpty())) {
+                    StringBuilder medSql = new StringBuilder(
+                            "SELECT id, workshop_name, pond_name, user_name, process_instance_id, create_time " +
+                                    "FROM zk_use_medicine WHERE deleted = b'0' AND tenant_id = ? AND status = '0' ");
+                    List<Object> medArgs = new ArrayList<>();
+                    medArgs.add(scope.tenantId);
+                    if (!scope.allScope && !scope.deptIds.isEmpty()) {
+                        medSql.append("AND dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
+                    }
+                    medSql.append("ORDER BY id DESC");
+                    List<Map<String, Object>> medRows = jdbc.queryForList(medSql.toString(), medArgs.toArray());
+                    for (Map<String, Object> r : medRows) {
+                        Long id = ((Number) r.get("id")).longValue();
+                        String key = "USE_MEDICINE:" + id;
+                        boolean isRead = readKeys.contains(key);
+                        if (!includeRead && isRead) continue;
 
-                    String sender = defaultIfBlank(Objects.toString(r.get("user_name"), ""), "申请人");
-                    String site = (Objects.toString(r.get("workshop_name"), "") + " " + Objects.toString(r.get("pond_name"), "")).trim();
-                    String content = "【待审批·用药申请】" + (site.isEmpty() || "null".equals(site) ? "鱼池用药申请" : site + " 用药申请");
-                    String targetUrl = "/apply/use-medicine-apply";
+                        String sender = defaultIfBlank(Objects.toString(r.get("user_name"), ""), "申请人");
+                        String site = (Objects.toString(r.get("workshop_name"), "") + " " + Objects.toString(r.get("pond_name"), "")).trim();
+                        String content = "【待审批·用药申请】" + (site.isEmpty() || "null".equals(site) ? "鱼池用药申请" : site + " 用药申请");
+                        String targetUrl = "/apply/use-medicine-apply";
 
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("id", id);
-                    item.put("notifyKey", key);
-                    item.put("sourceType", "approval");
-                    item.put("categoryLabel", "待办审批");
-                    item.put("templateNickname", sender);
-                    item.put("templateContent", content);
-                    item.put("templateType", 1);
-                    item.put("urgency", "priority");
-                    item.put("readStatus", isRead);
-                    item.put("createTime", toEpochMillis(r.get("create_time")));
-                    item.put("noticeUrl", targetUrl);
-                    item.put("targetUrl", targetUrl);
-                    out.add(item);
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("id", id);
+                        item.put("notifyKey", key);
+                        item.put("sourceType", "approval");
+                        item.put("categoryLabel", "待办审批");
+                        item.put("templateNickname", sender);
+                        item.put("templateContent", content);
+                        item.put("templateType", 1);
+                        item.put("urgency", "priority");
+                        item.put("readStatus", isRead);
+                        item.put("createTime", toEpochMillis(r.get("create_time")));
+                        item.put("noticeUrl", targetUrl);
+                        item.put("targetUrl", targetUrl);
+                        out.add(item);
+                    }
                 }
             } catch (Exception e) {
                 log.debug("查询用药待审批跳过: {}", e.getMessage());
@@ -826,35 +764,66 @@ public class NotifyCenterService {
         }
     }
 
-    private void collectActiveAlarms(UserScope scope, Set<String> readKeys, boolean includeRead,
-                                     List<Map<String, Object>> out) {
-        if (!scope.allScope && scope.deptIds.isEmpty()) {
-            return;
+    private enum AlarmSource {
+        DEVICE("ALARM:", "ZK-", null, true, "SELECT id,workshop_name,pond_name,pond_detail_num,warn_device_type," +
+                "warn_type,warn_name,warn_content,handle_info,create_time FROM zk_device_alarm " +
+                "WHERE deleted=0 AND tenant_id=? AND (status IS NULL OR status=0) "),
+        POND("POND_WARN:", "", "存塘报警", true, "SELECT id,workshop_name,pond_name,pond_detail_num," +
+                "warn_name,warn_content,create_time FROM zk_pond_warn " +
+                "WHERE deleted=0 AND tenant_id=? AND (status IS NULL OR status='0') "),
+        FISH("FISH_VISION:", "fish-", "鱼类视觉报警", false, "SELECT id,workshop_name,pond_name,pond_detail_num," +
+                "COALESCE(NULLIF(title,''),alarm_type) AS warn_name,message AS warn_content,alarm_level," +
+                "COALESCE(alarm_time,create_time) AS create_time FROM zk_fish_vision_alarm " +
+                "WHERE deleted=0 AND tenant_id=? AND COALESCE(alarm_status,'pending') NOT IN ('completed','handled','done') "),
+        PERSON("ACCESS_ALARM:", "person-", "人员门禁报警", false, "SELECT id,location AS workshop_name," +
+                "COALESCE(NULLIF(title,''),alarm_type) AS warn_name,message AS warn_content,alarm_level," +
+                "COALESCE(alarm_time,create_time) AS create_time FROM zk_access_alarm " +
+                "WHERE deleted=0 AND tenant_id=? AND COALESCE(alarm_status,'pending') NOT IN ('completed','handled','done') ");
+
+        final String keyPrefix;
+        final String codePrefix;
+        final String label;
+        final boolean hasAssignee;
+        final String query;
+
+        AlarmSource(String keyPrefix, String codePrefix, String label, boolean hasAssignee, String query) {
+            this.keyPrefix = keyPrefix;
+            this.codePrefix = codePrefix;
+            this.label = label;
+            this.hasAssignee = hasAssignee;
+            this.query = query;
         }
+    }
+
+    private void collectActiveAlarms(AlarmSource source, UserScope scope, Set<String> readKeys, boolean includeRead,
+                                     List<Map<String, Object>> out) {
+        if (!scope.allScope && scope.deptIds.isEmpty() && !(source.hasAssignee && scope.self)) return;
         try {
-            StringBuilder sql = new StringBuilder(
-                    "SELECT id, workshop_name, pond_system_name, pond_name, pond_detail_num, " +
-                            "warn_device_type, warn_type, warn_name, warn_content, status, handle_info, create_time " +
-                            "FROM zk_device_alarm " +
-                            "WHERE deleted = b'0' AND tenant_id = ? AND (status IS NULL OR status = 0) ");
+            StringBuilder sql = new StringBuilder(source.query);
             List<Object> args = new ArrayList<>();
             args.add(scope.tenantId);
-            if (!scope.allScope && !scope.deptIds.isEmpty()) {
-                sql.append("AND dept_id IN (").append(joinLongs(scope.deptIds)).append(") ");
+            if (!scope.allScope) {
+                List<String> filters = new ArrayList<>();
+                if (!scope.deptIds.isEmpty()) filters.add("dept_id IN (" + joinLongs(scope.deptIds) + ")");
+                if (scope.self && source.hasAssignee) {
+                    filters.add("user_id=?");
+                    args.add(scope.userId);
+                }
+                sql.append("AND (").append(String.join(" OR ", filters)).append(") ");
             }
             sql.append("ORDER BY id DESC");
 
             List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
             for (Map<String, Object> r : rows) {
                 Long id = ((Number) r.get("id")).longValue();
-                String key = "ALARM:" + id;
+                String key = source.keyPrefix + id;
                 boolean isRead = readKeys.contains(key);
                 if (!includeRead && isRead) continue;
 
                 String warnName = formatAlarmDisplay(Objects.toString(r.get("warn_name"), "设备异常报警"));
                 String warnContent = formatAlarmDisplay(stripHtml(Objects.toString(r.get("warn_content"), "")));
 
-                String categoryLabel = resolveAlarmCategoryLabel(r.get("warn_device_type"), warnName + " " + warnContent);
+                String categoryLabel = source.label != null ? source.label : resolveAlarmCategoryLabel(r.get("warn_device_type"), warnName + " " + warnContent);
                 String urgency = resolveAlarmUrgency(r.get("warn_type"), r.get("handle_info"), warnName + " " + warnContent);
 
                 String site = buildSiteLabel(
@@ -863,7 +832,10 @@ public class NotifyCenterService {
                         Objects.toString(r.get("pond_detail_num"), ""));
                 String displayContent = "【" + categoryLabel + "】" + warnName
                         + (warnContent.isEmpty() ? "" : "：" + abbreviate(warnContent, 72));
-                String targetUrl = "/alert_monitor?alarmId=" + id + "&alarmCode=ZK-" + id + "&action=handle";
+                String targetUrl = source == AlarmSource.POND ? "/device/zk-pond-warn?warnId=" + id
+                        : "/alert_monitor?alarmId=" + id + "&alarmCode=" + source.codePrefix + id + "&action=handle";
+                String level = Objects.toString(r.get("alarm_level"), "");
+                if ("urgent".equalsIgnoreCase(level) || "danger".equalsIgnoreCase(level)) urgency = "urgent";
 
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", id);
@@ -881,7 +853,7 @@ public class NotifyCenterService {
                 out.add(item);
             }
         } catch (Exception e) {
-            log.warn("聚合设备/水质/鱼类报警通知失败: {}", e.getMessage());
+            log.warn("聚合报警通知失败 ({}): {}", source, e.getMessage());
         }
     }
 
@@ -1061,12 +1033,9 @@ public class NotifyCenterService {
     private static class UserScope {
         long tenantId;
         long userId;
-        Long userDeptId;
-        String nickname = "";
         boolean allScope = false;
         boolean approver = false;
-        boolean deptLeader = false;
-        Set<String> roleCodes = new HashSet<>();
+        boolean self;
         Set<Long> deptIds = new HashSet<>();
     }
 }

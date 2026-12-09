@@ -54,7 +54,7 @@
         <template v-slot="scope">
           <el-button v-hasPermi="['pl:leave-apply:query']" size="mini" type="text" icon="el-icon-view" @click="handleDetail(scope.row)">详情</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canEdit"
             v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
@@ -62,7 +62,7 @@
             @click="handleUpdate(scope.row)"
           >修改</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canApprove"
             v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
@@ -70,14 +70,14 @@
             @click="handleApprove(scope.row, 1)"
           >通过</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canApprove"
             v-hasPermi="['pl:leave-apply:update']"
             size="mini"
             type="text"
             icon="el-icon-close"
             @click="handleApprove(scope.row, 2)"
           >驳回</el-button>
-          <el-button v-hasPermi="['pl:leave-apply:delete']" size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
+          <el-button v-if="scope.row.canDelete" v-hasPermi="['pl:leave-apply:delete']" size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -175,7 +175,7 @@
         <el-descriptions-item v-if="detailRow.approveRemark" label="审批意见" :span="2">{{ detailRow.approveRemark }}</el-descriptions-item>
       </el-descriptions>
       <div slot="footer" class="dialog-footer">
-        <template v-if="detailRow && Number(detailRow.status) === 0">
+        <template v-if="detailRow && detailRow.canApprove">
           <el-button v-hasPermi="['pl:leave-apply:update']" type="primary" @click="handleApprove(detailRow, 1)">通过</el-button>
           <el-button v-hasPermi="['pl:leave-apply:update']" @click="handleApprove(detailRow, 2)">驳回</el-button>
         </template>

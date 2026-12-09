@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.controller.admin.zkpond;
 
+import org.springframework.security.access.prepost.PreAuthorize;
 import cn.iocoder.yudao.framework.common.base_api.BaseDeptService;
 import cn.iocoder.yudao.framework.common.exception.CommonException;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
@@ -89,6 +90,7 @@ public class ZkPondController {
 
 
     @PostMapping("/create")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:create')")
     @Operation(summary = "创建存塘")
     public CommonResult<Long> createZkPond(@Valid @RequestBody ZkPondCreateReqVO createReqVO) {
          volidate_pondNum(createReqVO.getPondDetailNum(), 1, null); // 现在是一个系统(zk_pond_system)对应多个存塘(zk_pond),系统编号可以重复
@@ -159,6 +161,7 @@ public class ZkPondController {
     }
 
     @PutMapping("/update")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:update')")
     @Operation(summary = "更新存塘")
     public CommonResult<Boolean> updateZkPond(@Valid @RequestBody ZkPondUpdateReqVO updateReqVO) {
         transactions.executeWithoutResult(status -> savePondCorrection(updateReqVO));
@@ -234,6 +237,7 @@ public class ZkPondController {
     }
 
     @DeleteMapping("/delete")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:delete')")
     @Operation(summary = "删除存塘")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkPond(@RequestParam("id") Long id) {
@@ -249,6 +253,7 @@ public class ZkPondController {
     }
 
     @GetMapping("/get")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:query')")
     @Operation(summary = "获得存塘")
     // @Parameter(name = "id", description = "编号", required = true, example = "1024")
     public CommonResult<ZkPondRespVO> getZkPond(@RequestParam("id") Long id, @RequestParam(value = "addType", defaultValue = "0") String addType) {
@@ -298,6 +303,7 @@ public class ZkPondController {
     }
 
     @GetMapping("/list")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:query')")
     @Operation(summary = "获得存塘列表")
     @Parameter(name = "ids", description = "编号列表", required = true, example = "1024,2048")
     public CommonResult<List<ZkPondRespVO>> getZkPondList(@RequestParam("ids") Collection<Long> ids) {
@@ -338,6 +344,7 @@ public class ZkPondController {
     }
 
     @GetMapping("/export-excel")
+    @PreAuthorize("@fishManagementScope.hasMenuPermission('pl:zk-pond:export')")
     @Operation(summary = "导出存塘 Excel")
     // @OperateLog(type = EXPORT)
     public void exportZkPondExcel(@Valid ZkPondExportReqVO exportReqVO,

@@ -50,7 +50,7 @@
         <template v-slot="scope">
           <el-button v-hasPermi="['pl:transfer-apply:query']" size="mini" type="text" icon="el-icon-view" @click="handleDetail(scope.row)">详情</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canEdit"
             v-hasPermi="['pl:transfer-apply:update']"
             size="mini"
             type="text"
@@ -58,7 +58,7 @@
             @click="handleUpdate(scope.row)"
           >修改</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canApprove"
             v-hasPermi="['pl:transfer-apply:update']"
             size="mini"
             type="text"
@@ -66,14 +66,14 @@
             @click="handleApprove(scope.row, 1)"
           >通过</el-button>
           <el-button
-            v-if="Number(scope.row.status) === 0"
+            v-if="scope.row.canApprove"
             v-hasPermi="['pl:transfer-apply:update']"
             size="mini"
             type="text"
             icon="el-icon-close"
             @click="handleApprove(scope.row, 2)"
           >驳回</el-button>
-          <el-button v-hasPermi="['pl:transfer-apply:delete']" size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
+          <el-button v-if="scope.row.canDelete" v-hasPermi="['pl:transfer-apply:delete']" size="mini" type="text" icon="el-icon-delete" @click="handleDelete(scope.row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -174,6 +174,10 @@
         <el-descriptions-item v-if="detailRow.approveRemark" label="审批意见" :span="2">{{ detailRow.approveRemark }}</el-descriptions-item>
       </el-descriptions>
       <div slot="footer" class="dialog-footer">
+        <template v-if="detailRow && detailRow.canApprove">
+          <el-button v-hasPermi="['pl:transfer-apply:update']" type="primary" @click="handleApprove(detailRow, 1)">通过</el-button>
+          <el-button v-hasPermi="['pl:transfer-apply:update']" @click="handleApprove(detailRow, 2)">驳回</el-button>
+        </template>
         <el-button @click="detailOpen = false">关 闭</el-button>
       </div>
     </el-dialog>
@@ -239,6 +243,10 @@ export default {
   methods: {
     applyRouteQuery() {
       const q = (this.$route && this.$route.query) || {}
+      this.detailOpen = false
+      if (this.$route.path === '/hr/transfer-apply' && q.applyId) {
+        this.handleDetail({ id: q.applyId }, this.$route.fullPath)
+      }
       if (q.status !== undefined && q.status !== '') {
         const n = Number(q.status)
         if (!Number.isNaN(n)) this.queryParams.status = n
@@ -313,11 +321,17 @@ export default {
         this.open = true
       })
     },
-    handleDetail(row) {
+    handleDetail(row, notificationRoute) {
       getTransferApply(row.id).then(res => {
+        if (notificationRoute && this.$route.fullPath !== notificationRoute) return
+        if (notificationRoute && (!res.data || String(res.data.id) !== String(row.id))) {
+          this.$modal.msgWarning('申请不存在或已无法查看')
+          return
+        }
         this.detailRow = Object.assign({}, res.data || row)
         this.detailOpen = true
       }).catch(() => {
+        if (notificationRoute) return
         this.detailRow = Object.assign({}, row)
         this.detailOpen = true
       })
@@ -354,6 +368,7 @@ export default {
         })
       }).then(() => {
         this.getList()
+        if (this.detailRow && this.detailRow.id === row.id) this.detailOpen = false
         this.$modal.msgSuccess(`已${actionLabel}`)
       }).catch(() => {})
     },
