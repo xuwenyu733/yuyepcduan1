@@ -49,7 +49,7 @@
     </el-row>
 
     <!-- 列表 -->
-    <el-table v-loading="loading" ref="tables" :data="displayList" :row-class-name="tableRowClassName">
+    <el-table v-loading="loading" ref="tables" :data="displayList" :row-class-name="tableRowClassName" @row-click="handleJump">
       <el-table-column type="selection" width="55" />
       <el-table-column label="缓急" align="center" width="80">
         <template v-slot="scope">
@@ -58,26 +58,30 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="发送人" align="center" prop="templateNickname" width="120" />
+      <el-table-column label="来源/发送人" align="center" prop="templateNickname" width="130" show-overflow-tooltip />
       <el-table-column label="发送时间" align="center" prop="createTime" width="180">
         <template v-slot="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="类型" align="center" prop="templateType" width="80">
+      <el-table-column label="类型" align="center" prop="categoryLabel" width="100">
         <template v-slot="scope">
-          <dict-tag :type="DICT_TYPE.SYSTEM_NOTIFY_TEMPLATE_TYPE" :value="scope.row.templateType" />
+          <el-tag v-if="scope.row.categoryLabel" size="mini" :type="getNotifyCategoryTagType(scope.row.categoryLabel)" effect="plain">
+            {{ scope.row.categoryLabel }}
+          </el-tag>
+          <dict-tag v-else :type="DICT_TYPE.SYSTEM_NOTIFY_TEMPLATE_TYPE" :value="scope.row.templateType" />
         </template>
       </el-table-column>
-      <el-table-column label="内容" align="center" prop="templateContent" show-overflow-tooltip />
+      <el-table-column label="内容" align="left" prop="templateContent" min-width="260" show-overflow-tooltip />
       <el-table-column label="是否已读" align="center" prop="readStatus" width="80">
         <template v-slot="scope">
           <dict-tag :type="DICT_TYPE.INFRA_BOOLEAN_STRING" :value="scope.row.readStatus"/>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" class-name="small-padding fixed-width" width="150">
+      <el-table-column label="操作" align="center" class-name="small-padding fixed-width" width="160">
         <template v-slot="scope">
-          <el-button v-show="!scope.row.readStatus" size="mini" type="text" icon="el-icon-check" @click="handleUpdateSingle(scope.row)">已读</el-button>
+          <el-button size="mini" type="text" icon="el-icon-position" @click.stop="handleJump(scope.row)">前往处理</el-button>
+          <el-button v-show="!scope.row.readStatus" size="mini" type="text" icon="el-icon-check" @click.stop="handleUpdateSingle(scope.row)">已读</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -89,13 +93,22 @@
 </template>
 
 <script>
-import {getMyNotifyMessagePage, updateAllNotifyMessageRead, updateNotifyMessageRead} from "@/api/system/notify/message";
+import {
+  getMyNotifyMessagePage,
+  getAggregatedMyNotifyPage,
+  markNotifyCenterRead,
+  markAllNotifyCenterRead,
+  updateAllNotifyMessageRead,
+  updateNotifyMessageRead
+} from "@/api/system/notify/message";
 import {
   enrichNotifyList,
   filterByUrgency,
   playNotifySound,
   getUrgencyLabel,
   getUrgencyTagType,
+  getNotifyCategoryTagType,
+  navigateToNotifyTarget,
   NOTIFY_URGENCY,
 } from "@/utils/notifyUrgency";
 
@@ -127,13 +140,33 @@ export default {
   methods: {
     getUrgencyLabel,
     getUrgencyTagType,
+    getNotifyCategoryTagType,
     getList() {
       this.loading = true;
-      getMyNotifyMessagePage(this.queryParams).then(response => {
-        this.list = enrichNotifyList(response.data.list || []);
-        this.total = response.data.total;
+      getAggregatedMyNotifyPage(this.queryParams).then(response => {
+        this.list = enrichNotifyList((response.data && response.data.list) || []);
+        this.total = (response.data && response.data.total) || 0;
         this.loading = false;
-      }).catch(() => { this.loading = false });
+      }).catch(() => {
+        getMyNotifyMessagePage(this.queryParams).then(response => {
+          this.list = enrichNotifyList(response.data.list || []);
+          this.total = response.data.total;
+          this.loading = false;
+        }).catch(() => { this.loading = false });
+      });
+    },
+    handleJump(row) {
+      if (!row) return;
+      if (!row.readStatus) {
+        const key = row.notifyKey || (row.id != null ? `MSG:${row.id}` : '');
+        if (key) {
+          markNotifyCenterRead({
+            notifyKeys: [String(key)],
+            ids: typeof row.id === 'number' && row.sourceType === 'station' ? [row.id] : []
+          }).catch(() => {});
+        }
+      }
+      navigateToNotifyTarget(this.$router, row);
     },
     handleUrgencyTab() {
       // 前端分栏过滤，不改分页请求
@@ -144,9 +177,10 @@ export default {
       this.$modal.msgSuccess(`已播放「${getUrgencyLabel(level)}」提示音`)
     },
     tableRowClassName({ row }) {
-      if (row.urgencyLevel === NOTIFY_URGENCY.URGENT) return 'notify-row-urgent'
-      if (row.urgencyLevel === NOTIFY_URGENCY.PRIORITY) return 'notify-row-priority'
-      return ''
+      const base = 'notify-my-clickable-row '
+      if (row.urgencyLevel === NOTIFY_URGENCY.URGENT) return base + 'notify-row-urgent'
+      if (row.urgencyLevel === NOTIFY_URGENCY.PRIORITY) return base + 'notify-row-priority'
+      return base
     },
     handleQuery() {
       this.queryParams.pageNo = 1;
@@ -162,21 +196,35 @@ export default {
       if (list.length === 0) {
         return;
       }
-      this.handleUpdate(list.map(v => v.id))
+      this.handleUpdateRows(list)
     },
     handleUpdateSingle(row) {
-      this.handleUpdate([row.id])
+      this.handleUpdateRows([row])
     },
-    handleUpdate(ids) {
-      updateNotifyMessageRead(ids).then(() => {
+    handleUpdateRows(rows) {
+      const notifyKeys = rows.map(r => r.notifyKey || (r.id != null ? `MSG:${r.id}` : '')).filter(Boolean);
+      const ids = rows.filter(r => typeof r.id === 'number' && (!r.sourceType || r.sourceType === 'station')).map(r => r.id);
+      markNotifyCenterRead({ notifyKeys, ids }).then(() => {
         this.$modal.msgSuccess("标记已读成功！");
         this.getList();
+      }).catch(() => {
+        if (ids.length) {
+          updateNotifyMessageRead(ids).then(() => {
+            this.$modal.msgSuccess("标记已读成功！");
+            this.getList();
+          });
+        }
       });
     },
     handleUpdateAll(){
-      updateAllNotifyMessageRead().then(() => {
+      markAllNotifyCenterRead().then(() => {
         this.$modal.msgSuccess("全部已读成功！");
         this.getList();
+      }).catch(() => {
+        updateAllNotifyMessageRead().then(() => {
+          this.$modal.msgSuccess("全部已读成功！");
+          this.getList();
+        });
       });
     }
   }
@@ -201,6 +249,9 @@ export default {
 </style>
 
 <style>
+.notify-my-clickable-row {
+  cursor: pointer;
+}
 .notify-row-urgent > td {
   background: rgba(245, 108, 108, 0.08) !important;
 }

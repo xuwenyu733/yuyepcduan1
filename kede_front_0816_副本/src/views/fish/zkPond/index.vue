@@ -339,6 +339,7 @@ import {
   resolveCurrentUserDeptId,
   SITE_OPTIONS_CHANGED_EVENT,
 } from "@/utils/siteOptions";
+import { notifyProductionRecordChanged } from "@/utils/productionRecordBridge";
 
 export default {
   name: "ZkPond",
@@ -453,9 +454,8 @@ export default {
     },
     'form.fishNum': {
       handler(newV, oldV) {
-        console.log("fishNum ===>newV:{},oldV:{}",newV, oldV);  // salesIntensity
-        if (newV && this.editType == 2) {
-          this.form.differenceData = newV - this.form.originData; // 计算差值
+        if (newV !== undefined && newV !== null && newV !== '' && this.editType == 2) {
+          this.form.differenceData = Number(newV) - Number(this.form.originData || 0); // 计算差值
           this.form.changeRatio = this.my_common.computer(this.form.differenceData, this.form.originData, 3, 2);
         }
       }
@@ -719,11 +719,14 @@ export default {
     getUserList() {
       this.userList1 = []
       listSimpleUsersByRole(KE_DE_ROLES).then(response => {
-        this.userList1.push(...response.data)
-        this.userList1.forEach(obj => {
-          let tempStr = `${obj.deptName}-${obj.nickname}`;
-          obj.nickname = tempStr;
-          // console.log("===========>"+JSON.stringify(obj));
+        const seen = new Set()
+        ;(response.data || []).forEach(obj => {
+          if (!obj || obj.id == null || seen.has(String(obj.id))) return
+          seen.add(String(obj.id))
+          this.userList1.push({
+            ...obj,
+            nickname: obj.deptName ? `${obj.deptName}-${obj.nickname}` : obj.nickname
+          })
         })
       })
     },
@@ -858,6 +861,7 @@ export default {
             this.open = false;
             this.getList();
             notifySharedSiteOptionsChanged();
+            notifyProductionRecordChanged({ type: 'pond', pondId: this.form.id, source: 'zkPond' });
           });
           return;
         }
@@ -867,6 +871,7 @@ export default {
           this.open = false;
           this.getList();
           notifySharedSiteOptionsChanged();
+          notifyProductionRecordChanged({ type: 'pond', source: 'zkPond-create' });
         });
       });
     },
@@ -883,6 +888,7 @@ export default {
           this.getList();
           this.$modal.msgSuccess("删除成功");
           notifySharedSiteOptionsChanged();
+          notifyProductionRecordChanged({ type: 'pond', pondId: id, source: 'zkPond-delete' });
         }).catch(() => {});
     },
     /** 导出按钮操作 */

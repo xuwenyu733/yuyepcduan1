@@ -198,24 +198,26 @@ export default {
       if (!item) return ''
       return buildSiteDisplayLabel(item) || item.pondName || item.pondDetailNum || ''
     },
-    ensureOptions() {
-      if (this.optionsReady) return Promise.resolve()
+    ensureOptions(forcePond) {
+      if (this.optionsReady) {
+        return forcePond ? this.getPondList(true).catch(() => {}) : Promise.resolve()
+      }
       this.optionsReady = true
       return Promise.all([
-        this.getPondList(false),
+        this.getPondList(!!forcePond),
         this.getUserList(),
         this.getBatchNumerList(),
         this.getProductList(),
         this.loadCurrentSpecs()
       ]).catch(() => {})
     },
-    /** 对外：打开新增 */
+    /** 对外：打开新增（每次强制拉取最新存塘鱼数，确保修正/投喂后鱼数实时一致） */
     openAdd() {
       this.editType = 1
       this.reset()
       this.open = true
       this.title = '添加死亡记录'
-      this.ensureOptions().then(() => {
+      this.ensureOptions(true).then(() => {
         try {
           const uid = (this.userInfo && this.userInfo.userId) ||
             (this.$store && this.$store.getters && this.$store.getters.userId)
@@ -228,16 +230,13 @@ export default {
       } catch (e) {
         this.form.fid = String(Date.now())
       }
-      if (!(this.pondList3 && this.pondList3.length)) {
-        this.getPondList(false).catch(() => {})
-      }
     },
     /** 对外：打开修正 */
     openEdit(row) {
       if (!row || row.id == null) return
       this.editType = 2
       this.reset()
-      this.ensureOptions()
+      this.ensureOptions(true)
       getZkPondFishDetail(row.id).then(response => {
         this.form = response.data || {}
         this.form.originData = this.form.fishNum
@@ -396,9 +395,14 @@ export default {
     getUserList() {
       this.userList1 = []
       return listSimpleUsersByRole(KE_DE_ROLES).then(response => {
-        this.userList1.push(...(response.data || []))
-        this.userList1.forEach(obj => {
-          obj.nickname = `${obj.deptName}-${obj.nickname}`
+        const seen = new Set()
+        ;(response.data || []).forEach(obj => {
+          if (!obj || obj.id == null || seen.has(String(obj.id))) return
+          seen.add(String(obj.id))
+          this.userList1.push({
+            ...obj,
+            nickname: obj.deptName ? `${obj.deptName}-${obj.nickname}` : obj.nickname
+          })
         })
       }).catch(() => {})
     },

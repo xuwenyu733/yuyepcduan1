@@ -88,9 +88,9 @@ public interface AdminUserMapper extends BaseMapperX<AdminUserDO> {
 
     @Select({
             "SELECT DISTINCT su.id AS tempId, su.*, sd.name AS deptName, sr.id AS roleId, sr.`name` AS roleName FROM system_users su \n" +
-                    "INNER JOIN system_dept sd ON sd.id = su.`dept_id`\n" +
-                    "INNER JOIN system_user_role sur ON sur.`user_id` = su.`id`\n" +
-                    "INNER JOIN system_role sr ON sr.`id` = sur.`role_id` " +
+                    "LEFT JOIN system_dept sd ON sd.id = su.`dept_id` AND sd.deleted = 0\n" +
+                    "INNER JOIN system_user_role sur ON sur.`user_id` = su.`id` AND sur.deleted = 0\n" +
+                    "INNER JOIN system_role sr ON sr.`id` = sur.`role_id` AND sr.deleted = 0 " +
                     "${ew.customSqlSegment}"
     })
     List<AdminUserDO> getUserListByRoleIds(@Param("ew") QueryWrapper<AdminUserDO> queryWrapper);

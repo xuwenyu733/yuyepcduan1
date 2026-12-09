@@ -414,6 +414,10 @@ export default {
         const hist = parseInt(this.form.historyFishNum) || 0
         this.form.currFishNum = hist + (parseInt(this.form.fishNum) || 0)
       }
+      if (this.editType == 2 && this.form.originData != null) {
+        this.form.differenceData = (Number(this.form.fishNum) || 0) - (Number(this.form.originData) || 0)
+        this.form.changeRatio = this.my_common.computer(this.form.differenceData, this.form.originData, 3, 3)
+      }
     },
     onFishNumInput() {
       if (this.syncingQtyWeight) return
@@ -707,10 +711,11 @@ export default {
     getUserList() {
       this.userList1 = []
       listSimpleUsersByRole(KE_DE_ROLES).then(response => {
-        this.userList1.push(...response.data)
-        this.userList1.forEach(obj => {
-          let tempStr = `${obj.nickname}`;
-          obj.nickname = tempStr;
+        const seen = new Set()
+        ;(response.data || []).forEach(obj => {
+          if (!obj || obj.id == null || seen.has(String(obj.id))) return
+          seen.add(String(obj.id))
+          this.userList1.push({ ...obj, nickname: `${obj.nickname}` })
         })
       })
     },
@@ -732,13 +737,14 @@ export default {
       this.form.pondId = item.id;
       this.form.pondDetailNum = item.pondDetailNum;
       this.form.pondSystemName = item.pondSystemName;
+      if (item.deptId != null) this.form.deptId = item.deptId;
       const hist = parseInt(this.form.historyFishNum) || 0
       this.form.currFishNum = hist + (parseInt(this.form.fishNum) || 0)
       this.scheduleCalcSevenDay()
     },
-    getPondList() {
+    getPondList(force) {
       this.pondList = []
-      return loadDeptScopedPondList().then(list => {
+      return loadDeptScopedPondList({ force: !!force }).then(list => {
         this.pondList = Array.isArray(list) ? list.slice() : []
       }).catch(() => {
         this.pondList = []
@@ -803,7 +809,7 @@ export default {
       this.open = true;
       this.title = "添加投放记录";
       this.form.fid = getUUID().replaceAll('-', '');
-      this.getPondList().catch(() => {});
+      this.getPondList(true).catch(() => {});
     },
     /** 修正按钮操作 */
     handleUpdate(row) {
@@ -893,6 +899,7 @@ export default {
           return deleteZkPondFishDetail(id);
         }).then(() => {
           this.getList();
+          notifyProductionRecordChanged({ type: 'stocking', pondId: row && row.pondId, source: 'zkPondFishDetail-delete' });
           this.$modal.msgSuccess("删除成功");
         }).catch(() => {});
     },

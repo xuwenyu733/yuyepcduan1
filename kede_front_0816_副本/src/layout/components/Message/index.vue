@@ -1,20 +1,21 @@
 <template>
   <div class="notify-message-wrap">
     <el-popover
+      v-model="popoverVisible"
       placement="bottom"
-      width="720"
+      width="760"
       trigger="click"
       popper-class="notify-message-popper"
       @show="onPopoverShow"
     >
       <el-badge slot="reference" :value="unreadCount || undefined" :hidden="!unreadCount" :max="99" type="danger">
-        <svg-icon icon-class="message" class="notify-bell" @click="getList" />
+        <svg-icon icon-class="message" class="notify-bell" />
       </el-badge>
 
       <div class="notify-panel">
         <div class="notify-panel__head">
           <span class="notify-panel__title">通知</span>
-          <span class="notify-panel__tip">按轻重缓急分栏 · 新消息播放提示音</span>
+          <span class="notify-panel__tip">点击条目直接跳转处理 · 按轻重缓急分栏</span>
         </div>
 
         <el-tabs v-model="activeTab" class="notify-tabs" @tab-click="onTabClick">
@@ -32,30 +33,49 @@
           </el-tab-pane>
         </el-tabs>
 
-        <el-table v-loading="loading" :data="filteredList" size="mini" max-height="360" empty-text="暂无未读通知">
-          <el-table-column label="缓急" width="70" align="center">
+        <el-table
+          v-loading="loading"
+          :data="filteredList"
+          size="mini"
+          max-height="360"
+          empty-text="暂无未读通知"
+          row-class-name="notify-clickable-row"
+          @row-click="handleRowClick"
+        >
+          <el-table-column label="缓急" width="66" align="center">
             <template v-slot="scope">
               <el-tag size="mini" :type="getUrgencyTagType(scope.row.urgencyLevel)" effect="dark">
                 {{ getUrgencyLabel(scope.row.urgencyLevel) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column width="90" property="templateNickname" label="发送人" show-overflow-tooltip />
-          <el-table-column width="150" property="createTime" label="发送时间">
+          <el-table-column width="96" property="templateNickname" label="来源/发送人" show-overflow-tooltip />
+          <el-table-column width="146" property="createTime" label="发送时间">
             <template v-slot="scope">
               <span>{{ parseTime(scope.row.createTime) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="类型" align="center" prop="templateType" width="80">
+          <el-table-column label="类型" align="center" prop="categoryLabel" width="88">
             <template v-slot="scope">
-              <dict-tag :type="DICT_TYPE.SYSTEM_NOTIFY_TEMPLATE_TYPE" :value="scope.row.templateType" />
+              <el-tag v-if="scope.row.categoryLabel" size="mini" :type="getNotifyCategoryTagType(scope.row.categoryLabel)" effect="plain">
+                {{ scope.row.categoryLabel }}
+              </el-tag>
+              <dict-tag v-else :type="DICT_TYPE.SYSTEM_NOTIFY_TEMPLATE_TYPE" :value="scope.row.templateType" />
             </template>
           </el-table-column>
-          <el-table-column property="templateContent" label="内容" min-width="180" show-overflow-tooltip />
+          <el-table-column property="templateContent" label="内容" min-width="210" show-overflow-tooltip />
+          <el-table-column label="操作" width="66" align="center">
+            <template v-slot="scope">
+              <el-button type="text" size="mini" class="notify-jump-btn" @click.stop="handleRowClick(scope.row)">前往</el-button>
+            </template>
+          </el-table-column>
         </el-table>
 
         <div class="notify-panel__foot">
-          <el-button type="text" size="mini" @click="previewSound">试听提示音</el-button>
+          <div>
+            <el-button type="text" size="mini" @click="previewSound">试听提示音</el-button>
+            <el-button v-if="list.length" type="text" size="mini" @click="handleMarkAllRead">全部已读</el-button>
+          </div>
           <el-button type="primary" size="mini" @click="goMyList">查看全部</el-button>
         </div>
       </div>
@@ -64,7 +84,14 @@
 </template>
 
 <script>
-import { getUnreadNotifyMessageCount, getUnreadNotifyMessageList } from "@/api/system/notify/message";
+import {
+  getUnreadNotifyMessageCount,
+  getUnreadNotifyMessageList,
+  getAggregatedUnreadNotifyList,
+  getAggregatedUnreadNotifyCount,
+  markNotifyCenterRead,
+  markAllNotifyCenterRead,
+} from "@/api/system/notify/message";
 import { UserInfoKey } from "@/utils/constants";
 import Push from "push.js";
 import {
@@ -75,12 +102,17 @@ import {
   maxUrgency,
   getUrgencyLabel,
   getUrgencyTagType,
+  getNotifyCategoryTagType,
+  collectLocalMissionNotifications,
+  markLocalMissionNotifyRead,
+  navigateToNotifyTarget,
 } from "@/utils/notifyUrgency";
 
 export default {
   name: 'NotifyMessage',
   data() {
     return {
+      popoverVisible: false,
       userInfo: {},
       loading: false,
       list: [],
@@ -136,11 +168,57 @@ export default {
   methods: {
     getUrgencyLabel,
     getUrgencyTagType,
+    getNotifyCategoryTagType,
     onPopoverShow() {
-      this.getList()
+      this.getList(false)
     },
     onTabClick() {
       // tabs 仅前端过滤
+    },
+    mergeWithLocalMission(remoteRows) {
+      const enrichedRemote = enrichNotifyList(remoteRows || [])
+      const localMission = enrichNotifyList(collectLocalMissionNotifications(this.userInfo, false))
+      if (!localMission.length) return enrichedRemote
+      const seen = new Set(enrichedRemote.map(r => String(r.templateContent || '').trim()))
+      const merged = enrichedRemote.slice()
+      localMission.forEach(item => {
+        const txt = String(item.templateContent || '').trim()
+        if (txt && !seen.has(txt)) {
+          seen.add(txt)
+          merged.push(item)
+        }
+      })
+      return merged
+    },
+    handleRowClick(row) {
+      if (!row) return
+      this.popoverVisible = false
+      const key = row.notifyKey || (row.id != null ? `MSG:${row.id}` : '')
+      if (row.sourceType === 'mission' && key) {
+        markLocalMissionNotifyRead([key])
+      } else if (key) {
+        markNotifyCenterRead({
+          notifyKeys: [String(key)],
+          ids: typeof row.id === 'number' && row.sourceType === 'station' ? [row.id] : []
+        }).catch(() => {})
+      }
+      this.list = (this.list || []).filter(item => (item.notifyKey || item.id) !== (row.notifyKey || row.id))
+      this.unreadCount = this.list.length
+      this.lastUnreadCount = this.unreadCount
+      navigateToNotifyTarget(this.$router, row)
+    },
+    handleMarkAllRead() {
+      const missionKeys = (this.list || []).filter(r => r.sourceType === 'mission').map(r => r.notifyKey)
+      if (missionKeys.length) markLocalMissionNotifyRead(missionKeys)
+      markAllNotifyCenterRead().then(() => {
+        this.list = []
+        this.unreadCount = 0
+        this.lastUnreadCount = 0
+        this.$message.success('已全部标记为已读')
+      }).catch(() => {
+        this.list = []
+        this.unreadCount = 0
+      })
     },
     previewSound() {
       const map = { all: 'urgent', urgent: 'urgent', priority: 'priority', normal: 'normal' }
@@ -202,21 +280,28 @@ export default {
       if (!targetUrl) return;
       this.$router.push({ path: targetUrl, params: {}, query: {} });
     },
-    getList(resetBadge = true) {
+    getList() {
       this.loading = true;
-      getUnreadNotifyMessageList().then(response => {
-        this.list = enrichNotifyList(response.data || []);
+      getAggregatedUnreadNotifyList(60).then(response => {
+        this.list = this.mergeWithLocalMission(response.data || []);
+        this.unreadCount = this.list.length;
+        this.lastUnreadCount = this.unreadCount;
         this.loading = false;
-        if (resetBadge) this.unreadCount = 0
-      }).catch(() => { this.loading = false });
+      }).catch(() => {
+        getUnreadNotifyMessageList().then(response => {
+          this.list = this.mergeWithLocalMission(response.data || []);
+          this.unreadCount = this.list.length;
+          this.loading = false;
+        }).catch(() => { this.loading = false });
+      });
     },
     getUnreadCount(detectIncrease) {
-      getUnreadNotifyMessageCount().then(response => {
-        const count = Number(response.data) || 0
+      getAggregatedUnreadNotifyCount().then(response => {
+        const localExtra = collectLocalMissionNotifications(this.userInfo, false).length
+        const count = (Number(response.data) || 0) + localExtra
         if (detectIncrease && count > this.lastUnreadCount && this.lastUnreadCount >= 0) {
-          // 未读增加：拉列表后按最高缓急播音
-          getUnreadNotifyMessageList().then(res => {
-            const list = enrichNotifyList(res.data || [])
+          getAggregatedUnreadNotifyList(60).then(res => {
+            const list = this.mergeWithLocalMission(res.data || [])
             this.list = list
             if (this.soundEnabled && list.length) {
               playNotifySound(maxUrgency(list))
@@ -226,10 +311,15 @@ export default {
         this.unreadCount = count
         this.lastUnreadCount = count
       }).catch(() => {
-        // cpolar/Java 超时：不打断当前业务页
+        getUnreadNotifyMessageCount().then(response => {
+          const count = Number(response.data) || 0
+          this.unreadCount = count
+          this.lastUnreadCount = count
+        }).catch(() => {})
       })
     },
     goMyList() {
+      this.popoverVisible = false;
       this.$router.push({ name: 'MyNotifyMessage' });
     },
     handlerMsg(msg) {
@@ -339,6 +429,16 @@ export default {
 .notify-message-popper .el-table--enable-row-hover .el-table__body tr:hover > td {
   background-color: #1c3149 !important;
   color: #ffffff;
+}
+.notify-message-popper .notify-clickable-row {
+  cursor: pointer;
+}
+.notify-message-popper .notify-jump-btn {
+  color: #5ec8ff !important;
+  padding: 2px 4px !important;
+}
+.notify-message-popper .notify-jump-btn:hover {
+  color: #ffffff !important;
 }
 .notify-message-popper .el-table__empty-block {
   background-color: #132131 !important;

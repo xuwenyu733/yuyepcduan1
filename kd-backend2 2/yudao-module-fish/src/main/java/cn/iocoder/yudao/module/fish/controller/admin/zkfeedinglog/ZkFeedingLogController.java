@@ -177,6 +177,25 @@ public class ZkFeedingLogController {
         // 1. 修改记录
         List<ZkFeedingLogDO> updateLog = zkFeedingLogService.updateZkFeedingLog(updateReqVO);
         ZkFeedingLogDO before = updateLog.get(0);
+        if (before != null && updateReqVO.getFeedCount() != null) {
+            BigDecimal oldFeed = before.getFeedCount() == null ? BigDecimal.ZERO : before.getFeedCount();
+            BigDecimal newFeed = updateReqVO.getFeedCount();
+            if (updateReqVO.getOriginData() == null) {
+                updateReqVO.setOriginData(oldFeed);
+            }
+            if (updateReqVO.getDifferenceData() == null) {
+                updateReqVO.setDifferenceData(EasyBigDecimalUtil.subtract(newFeed, oldFeed));
+            }
+            if (updateReqVO.getChangeRatio() == null && updateReqVO.getDifferenceData() != null) {
+                if (oldFeed.compareTo(BigDecimal.ZERO) == 0) {
+                    updateReqVO.setChangeRatio(BigDecimal.ZERO);
+                } else {
+                    updateReqVO.setChangeRatio(EasyBigDecimalUtil.divide(updateReqVO.getDifferenceData(), oldFeed));
+                }
+            }
+            if (updateReqVO.getPondId() == null) updateReqVO.setPondId(before.getPondId());
+            if (updateReqVO.getDeptId() == null) updateReqVO.setDeptId(before.getDeptId());
+        }
         // 2. 同步数据到修正记录
         zkDataReviseService.customInsertFeedingLog(updateReqVO);
         // 3. 操作完成 以后 同步 统计日志

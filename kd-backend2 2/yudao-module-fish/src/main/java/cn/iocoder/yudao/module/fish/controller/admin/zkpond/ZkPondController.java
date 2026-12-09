@@ -2,12 +2,15 @@ package cn.iocoder.yudao.module.fish.controller.admin.zkpond;
 
 import cn.iocoder.yudao.framework.common.base_api.BaseDeptService;
 import cn.iocoder.yudao.framework.common.exception.CommonException;
+import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.module.fish.controller.admin.daping.to.DeviceInfo;
 import cn.iocoder.yudao.module.fish.controller.admin.fishsystemlog.tools.FishSystemLogTool;
 import cn.iocoder.yudao.module.fish.controller.admin.zkbiologycapital.ZkBiologyCapitalController;
+import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.ZkFishOperationLogController;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.ZkPondFishDetailController;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJson;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJsonItem;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfish.ZkPondFishDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
 import cn.iocoder.yudao.module.fish.service.dictdata.DictDataService;
@@ -71,6 +74,9 @@ public class ZkPondController {
     private ZkDataReviseService zkDataReviseService;
     @Resource
     private ZkBiologyCapitalController zkBiologyCapitalController;
+    @Autowired
+    @Lazy
+    private ZkFishOperationLogController zkFishOperationLogController;
 
     @Resource
     private BaseDeptService baseDeptService;
@@ -152,17 +158,67 @@ public class ZkPondController {
          volidate_pondNum(updateReqVO.getPondDetailNum(), 2, updateReqVO.getId());
         // 1. 执行更新操作
         List<ZkPondDO> zkPondDOS = zkPondService.updateZkPond(updateReqVO);
-        // 2. 执行 zk_pond_fish 数据更新, TODO 更新操作为节约时间复用前面代码，后续这里可以 合并优化性能
+        ZkPondDO beforePond = (zkPondDOS != null && !zkPondDOS.isEmpty()) ? zkPondDOS.get(0) : null;
+        if (beforePond != null && updateReqVO.getFishNum() != null) {
+            long oldFish = beforePond.getFishNum() == null ? 0L : beforePond.getFishNum();
+            long newFish = updateReqVO.getFishNum();
+            if (updateReqVO.getOriginData() == null) {
+                updateReqVO.setOriginData(oldFish);
+            }
+            if (updateReqVO.getDifferenceData() == null) {
+                updateReqVO.setDifferenceData(newFish - oldFish);
+            }
+            if (updateReqVO.getChangeRatio() == null && updateReqVO.getDifferenceData() != null) {
+                if (oldFish == 0L) {
+                    updateReqVO.setChangeRatio(java.math.BigDecimal.ZERO);
+                } else {
+                    updateReqVO.setChangeRatio(EasyBigDecimalUtil.divide(
+                            java.math.BigDecimal.valueOf(updateReqVO.getDifferenceData()),
+                            java.math.BigDecimal.valueOf(oldFish)));
+                }
+            }
+            if (updateReqVO.getDeptId() == null) {
+                updateReqVO.setDeptId(beforePond.getDeptId());
+            }
+        }
+        // 2. 执行 zk_pond_fish 数据更新（保留原有鱼种和 detailJson，不清空）
         ZkPondFishDO byPondId = zkPondFishService.getByPondId(updateReqVO.getId());
         if(byPondId == null) {
+            String detailStr = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
+                    ? JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson()))
+                    : null;
+            String initFishTypes = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
+                    ? updateReqVO.getDetailJson().stream().map(DetailJsonItem::getFishType).filter(StringUtils::isNotBlank).collect(Collectors.joining(","))
+                    : "";
             ZkPondFishDO zkPondFishDO = new ZkPondFishDO(updateReqVO.getWorkshopName(), updateReqVO.getWorkshopId(), updateReqVO.getPondName(), updateReqVO.getId(),
-                    "", updateReqVO.getFishNum(), JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson())));
+                    initFishTypes, updateReqVO.getFishNum(), detailStr);
             zkPondFishService.customInsert(zkPondFishDO); // 获取 存塘鱼统计数据
         } else {
-            zkPondFishService.customUpdate(byPondId.build_info("", updateReqVO.getFishNum(), JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson()))));
+            String keepFishTypes = EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())
+                    ? updateReqVO.getDetailJson().stream().map(DetailJsonItem::getFishType).filter(StringUtils::isNotBlank).collect(Collectors.joining(","))
+                    : StringUtils.defaultString(byPondId.getFishTypes());
+            String nextDetailJson = byPondId.getDetailJson();
+            if (EasyListUtil.isNotEmpty(updateReqVO.getDetailJson())) {
+                nextDetailJson = JSON.toJSONString(new DetailJson(updateReqVO.getDetailJson()));
+            } else if (StringUtils.isNotBlank(nextDetailJson) && updateReqVO.getFishNum() != null) {
+                try {
+                    DetailJson parsed = JSON.parseObject(nextDetailJson, DetailJson.class);
+                    if (parsed != null && parsed.getDetailJson() != null && parsed.getDetailJson().size() == 1) {
+                        parsed.getDetailJson().get(0).setFishNum(updateReqVO.getFishNum());
+                        nextDetailJson = JSON.toJSONString(parsed);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            byPondId.build_info(keepFishTypes, updateReqVO.getFishNum(), nextDetailJson);
+            if (updateReqVO.getFishSpec() != null && EasyBigDecimalUtil.gt0(updateReqVO.getFishSpec())) {
+                byPondId.build_currFishSpec(updateReqVO.getFishSpec());
+            }
+            zkPondFishService.customUpdate(byPondId);
         }
-        // 3.1 更新 存塘日志记录
+        // 3.1 更新 存塘日志记录与死亡统计记录
         zkBiologyCapitalController.genLog();
+        zkFishOperationLogController.genLog();
         // 3.2 同步到修正记录
         zkDataReviseService.customInsertPond(updateReqVO);
         // 4. 如果 存塘记录 为空，则新增 zk_pond_fish

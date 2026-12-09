@@ -9,6 +9,7 @@ import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.datapermission.core.annotation.DataPermission;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
 import cn.iocoder.yudao.framework.redis.core.PlusRedisService;
+import cn.iocoder.yudao.module.system.dal.dataobject.dept.DeptDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.permission.MenuDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.permission.RoleDO;
 import cn.iocoder.yudao.module.system.dal.dataobject.permission.RoleMenuDO;
@@ -288,15 +289,33 @@ public class PermissionServiceImpl implements PermissionService {
         // 获得用户的角色
         List<RoleDO> roles = getEnableUserRoleListByUserIdFromCache(userId);
 
-        // 如果角色为空，则只能查看自己
         DeptDataPermissionRespDTO result = new DeptDataPermissionRespDTO();
+        // 基地/部门负责人（system_dept.leader_user_id = userId）：即使不是超级管理员，也可查看所负责基地及其下属部门的数据
+        List<DeptDO> ledDepts = deptService.getDeptListByLeaderUserId(userId);
+        if (CollUtil.isNotEmpty(ledDepts)) {
+            for (DeptDO ledDept : ledDepts) {
+                if (ledDept == null || ledDept.getId() == null) {
+                    continue;
+                }
+                if (ledDept.getStatus() != null && !CommonStatusEnum.ENABLE.getStatus().equals(ledDept.getStatus())) {
+                    continue;
+                }
+                result.getDeptIds().add(ledDept.getId());
+                CollUtil.addAll(result.getDeptIds(), deptService.getChildDeptIdListFromCache(ledDept.getId()));
+            }
+        }
+
+        // 如果角色为空，则除所负责部门外只能查看自己
         if (CollUtil.isEmpty(roles)) {
             result.setSelf(true);
             return result;
         }
 
         // 获得用户的部门编号的缓存，通过 Guava 的 Suppliers 惰性求值，即有且仅有第一次发起 DB 的查询
-        Supplier<Long> userDeptId = Suppliers.memoize(() -> userService.getUser(userId).getDeptId());
+        Supplier<Long> userDeptId = Suppliers.memoize(() -> {
+            var user = userService.getUser(userId);
+            return user != null ? user.getDeptId() : null;
+        });
         // 遍历每个角色，计算
         for (RoleDO role : roles) {
             // 为空时，跳过

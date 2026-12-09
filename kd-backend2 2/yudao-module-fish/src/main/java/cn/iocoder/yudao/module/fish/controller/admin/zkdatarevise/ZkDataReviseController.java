@@ -2,14 +2,28 @@ package cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise;
 
 import cn.iocoder.yudao.framework.common.exception.CommonException;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
+import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
+import cn.iocoder.yudao.module.fish.controller.admin.zkbiologycapital.ZkBiologyCapitalController;
 import cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise.to.DataReviseTypeEnum;
+import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.ZkFishOperationLogController;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpond.ZkPondController;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.ZkPondFishDetailController;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJson;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.FishStatisticsTypeEnum;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.PondFishDetailAddTypeEnum;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkfeedinglog.ZkFeedingLogDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
+import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfish.ZkPondFishDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
 import cn.iocoder.yudao.module.fish.service.zkfeedinglog.ZkFeedingLogService;
 import cn.iocoder.yudao.module.fish.service.zkpond.ZkPondService;
+import cn.iocoder.yudao.module.fish.service.zkpondfish.ZkPondFishService;
+import cn.iocoder.yudao.module.fish.service.zkpondfishdetail.ZkPondFishDetailService;
+import com.alibaba.fastjson.JSON;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.web.bind.annotation.*;
 import jakarta.annotation.Resource;
 import org.springframework.validation.annotation.Validated;
@@ -18,10 +32,10 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.Operation;
 
-import jakarta.validation.constraints.*;
 import jakarta.validation.*;
 import jakarta.servlet.http.HttpServletResponse;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.io.IOException;
 
@@ -30,20 +44,17 @@ import cn.iocoder.yudao.framework.common.pojo.CommonResult;
 import static cn.iocoder.yudao.framework.common.pojo.CommonResult.success;
 
 import cn.iocoder.yudao.framework.excel.core.util.ExcelUtils;
-
 import cn.iocoder.yudao.framework.common.util.object.BeanUtils;
-// import static cn.iocoder.yudao.framework.operatelog.core.enums.OperateTypeEnum.*;
-// import cn.iocoder.yudao.framework.datapermission.core.annotation.DataPermission;
 
 import cn.iocoder.yudao.module.fish.controller.admin.zkdatarevise.vo.*;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkdatarevise.ZkDataReviseDO;
-// import cn.iocoder.yudao.module.fish.convert.zkdatarevise.ZkDataReviseConvert;
 import cn.iocoder.yudao.module.fish.service.zkdatarevise.ZkDataReviseService;
 
 @Tag(name = "管理后台 - 数据修正记录")
 @RestController
 @RequestMapping("/fish/zk-data-revise")
 @Validated
+@Slf4j
 public class ZkDataReviseController {
 
     @Resource
@@ -51,97 +62,315 @@ public class ZkDataReviseController {
     @Resource
     private ZkPondFishDetailController zkPondFishDetailController;
     @Resource
+    private ZkPondFishDetailService zkPondFishDetailService;
+    @Resource
+    private ZkPondFishService zkPondFishService;
+    @Resource
     private ZkFeedingLogService zkFeedingLogService;
     @Resource
     private ZkPondService zkPondService;
+    @Autowired
+    @Lazy
+    private ZkPondController zkPondController;
+    @Autowired
+    @Lazy
+    private ZkBiologyCapitalController zkBiologyCapitalController;
+    @Autowired
+    @Lazy
+    private ZkFishOperationLogController zkFishOperationLogController;
 
     @PostMapping("/create")
     @Operation(summary = "创建数据修正记录")
     public CommonResult<Long> createZkDataRevise(@Valid @RequestBody ZkDataReviseCreateReqVO createReqVO) {
         createReqVO.build_reviseTypeName();
-        // 1. 判断修正类型
-        if(StringUtils.equals(DataReviseTypeEnum.PUSH.getReviseType(), createReqVO.getReviseType())) { // 投放
-            handle_push(createReqVO);
-        } else if (StringUtils.equals(DataReviseTypeEnum.DEAD.getReviseType(), createReqVO.getReviseType())) { // 死亡
-            handle_dead(createReqVO);
-        } else if (StringUtils.equals(DataReviseTypeEnum.SPLIT.getReviseType(), createReqVO.getReviseType())) { // 分池
-            handle_split(createReqVO);
-        } else if (StringUtils.equals(DataReviseTypeEnum.FEED.getReviseType(), createReqVO.getReviseType())) { // 投喂
-            handle_feed(createReqVO);
-        } else if (StringUtils.equals(DataReviseTypeEnum.POND.getReviseType(), createReqVO.getReviseType())) { // 存塘
-            handle_pond(createReqVO);
-        } else { // 错误类型
-            throw new CommonException(403, "错误修正类型");
-        }
-        return success(zkDataReviseService.createZkDataRevise(createReqVO));
-    }
-
-    public void handle_pond(ZkDataReviseCreateReqVO createReqVO) {
-        ZkPondDO pondData = createReqVO.getPondData();
-        if(pondData == null)
-            throw new CommonException(403, "修正的存塘数据为空");
-        Long fishNum = pondData.getFishNum();
-        Integer differenceData = Integer.parseInt(createReqVO.getDifferenceData());
-        Long newFishNum = fishNum + differenceData;
-        pondData.build_reviseLog(fishNum.toString());
-        pondData.setFishNum(newFishNum);
-        zkPondService.updateById(pondData);
-    }
-
-    public void handle_feed(ZkDataReviseCreateReqVO createReqVO) {
-        ZkFeedingLogDO feedingLog = createReqVO.getFeedingLog();
-        if(feedingLog == null)
-            throw new CommonException(403, "修正的投喂数据为空");
-        BigDecimal feedCount = feedingLog.getFeedCount();
-        BigDecimal differenceData = new BigDecimal(createReqVO.getDifferenceData());
-        BigDecimal newFeedCount = EasyBigDecimalUtil.add(feedCount, differenceData);
-        feedingLog.build_reviseLog(feedCount.toString());
-        feedingLog.setFeedCount(newFeedCount);
-        zkFeedingLogService.customUpdate(feedingLog);
-    }
-
-    public void handle_push(ZkDataReviseCreateReqVO createReqVO) {
-        ZkPondFishDetailDO fishPush = createReqVO.getFishPush();
-        if(fishPush == null)
-            throw new CommonException(403, "修正的投放数据为空");
-        Long fishNum = fishPush.getFishNum();
-        Long differenceData = Long.parseLong(createReqVO.getDifferenceData());
-        Long newFishNum = fishNum + differenceData;
-        fishPush.build_reviseLog(fishNum.toString(), differenceData);
-        fishPush.setFishNum(newFishNum);
-        zkPondFishDetailController.updateFishDetail(fishPush);
-    }
-    public void handle_dead(ZkDataReviseCreateReqVO createReqVO) {
-        ZkPondFishDetailDO fishPush = createReqVO.getFishDead();
-        if(fishPush == null)
-            throw new CommonException(403, "修正的死亡数据为空");
-        Long fishNum = fishPush.getFishNum();
-        Long differenceData = Long.parseLong(createReqVO.getDifferenceData());
-        Long newFishNum = fishNum + differenceData;
-        fishPush.build_reviseLog(fishNum.toString(), differenceData);
-        fishPush.setFishNum(newFishNum);
-        zkPondFishDetailController.updateFishDetail(fishPush);
-    }
-    public void handle_split(ZkDataReviseCreateReqVO createReqVO) {
-        ZkPondFishDetailDO fishPush = createReqVO.getFishSplit();
-        if(fishPush == null)
-            throw new CommonException(403, "修正的分池数据为空");
-        Long fishNum = fishPush.getFishNum();
-        Long differenceData = Long.parseLong(createReqVO.getDifferenceData());
-        Long newFishNum = fishNum + differenceData;
-        Long targetNewFishNum = fishPush.getTargetCurrFishNum()-differenceData;
-        fishPush.build_reviseLog(fishNum.toString(), differenceData);
-        fishPush.setFishNum(newFishNum);
-        fishPush.setTargetCurrFishNum(Integer.parseInt(targetNewFishNum.toString()));
-        zkPondFishDetailController.updateFishDetail(fishPush);
+        applyReviseDelta(createReqVO.getReviseType(), createReqVO.getBusId(), createReqVO.getPondId(),
+                createReqVO.getDifferenceData(), createReqVO, true);
+        Long id = zkDataReviseService.createZkDataRevise(createReqVO);
+        syncAllStatistics();
+        return success(id);
     }
 
     @PutMapping("/update")
     @Operation(summary = "更新数据修正记录")
     public CommonResult<Boolean> updateZkDataRevise(@Valid @RequestBody ZkDataReviseUpdateReqVO updateReqVO) {
         updateReqVO.build_reviseTypeName();
+        ZkDataReviseDO existing = zkDataReviseService.getZkDataRevise(updateReqVO.getId());
+        if (existing != null) {
+            if (StringUtils.isBlank(updateReqVO.getReviseType())) {
+                updateReqVO.setReviseType(existing.getReviseType());
+                updateReqVO.build_reviseTypeName();
+            }
+            if (updateReqVO.getBusId() == null) {
+                updateReqVO.setBusId(existing.getBusId());
+            }
+            if (updateReqVO.getPondId() == null) {
+                updateReqVO.setPondId(existing.getPondId());
+            }
+            if (updateReqVO.getDeptId() == null) {
+                updateReqVO.setDeptId(existing.getDeptId());
+            }
+            BigDecimal oldDiff = parseDecimalSafe(existing.getDifferenceData());
+            BigDecimal newDiff = parseDecimalSafe(updateReqVO.getDifferenceData());
+            boolean sameTarget = StringUtils.equals(existing.getReviseType(), updateReqVO.getReviseType())
+                    && Objects.equals(existing.getBusId(), updateReqVO.getBusId());
+            if (sameTarget) {
+                BigDecimal incDiff = newDiff.subtract(oldDiff);
+                if (incDiff.compareTo(BigDecimal.ZERO) != 0) {
+                    applyReviseDelta(updateReqVO.getReviseType(), updateReqVO.getBusId(), updateReqVO.getPondId(),
+                            incDiff.stripTrailingZeros().toPlainString(), updateReqVO, false);
+                }
+                BigDecimal originVal = parseDecimalSafe(
+                        StringUtils.defaultIfBlank(updateReqVO.getOriginData(), existing.getOriginData()));
+                updateReqVO.setChangeRatio(calcRatioStr(newDiff, originVal));
+            } else {
+                if (oldDiff.compareTo(BigDecimal.ZERO) != 0 && existing.getBusId() != null) {
+                    applyReviseDelta(existing.getReviseType(), existing.getBusId(), existing.getPondId(),
+                            oldDiff.negate().stripTrailingZeros().toPlainString(), null, false);
+                }
+                if (newDiff.compareTo(BigDecimal.ZERO) != 0) {
+                    applyReviseDelta(updateReqVO.getReviseType(), updateReqVO.getBusId(), updateReqVO.getPondId(),
+                            newDiff.stripTrailingZeros().toPlainString(), updateReqVO, true);
+                }
+            }
+        }
         zkDataReviseService.updateZkDataRevise(updateReqVO);
+        syncAllStatistics();
         return success(true);
+    }
+
+    /**
+     * 将修正差值实时应用到对应业务数据（投放/死亡/分池/投喂/存塘）及存塘统计表。
+     * 注意：前端/修正表的 differenceData 约定为「新值 - 原值」（正数=增加，负数=减少）；
+     * 而 ZkPondFishDetailController.updateFishDetail 内部约定 differenceData =「原值 - 新值」（相反符号）。
+     */
+    private void applyReviseDelta(String reviseType, Long busId, Long pondId, String differenceStr,
+                                  ZkDataReviseBaseVO reqVO, boolean refreshOriginOnReq) {
+        if (StringUtils.isBlank(reviseType)) {
+            throw new CommonException(403, "错误修正类型");
+        }
+        BigDecimal diffDecimal = parseDecimalSafe(differenceStr);
+        if (StringUtils.equals(DataReviseTypeEnum.PUSH.getReviseType(), reviseType)) {
+            Long detailId = resolveDetailId(busId, reqVO != null ? reqVO.getFishPush() : null);
+            ZkPondFishDetailDO detail = detailId != null ? zkPondFishDetailService.getById(detailId) : null;
+            if (detail == null) {
+                throw new CommonException(403, "未找到需要修正的投放记录");
+            }
+            long oldFish = detail.getFishNum() == null ? 0L : detail.getFishNum();
+            long delta = diffDecimal.longValue();
+            long newFish = Math.max(0L, oldFish + delta);
+            long actualDelta = newFish - oldFish;
+            if (actualDelta != 0L) {
+                detail.build_reviseLog(String.valueOf(oldFish), -actualDelta);
+                detail.setFishNum(newFish);
+                if (detail.getHistoryFishNum() != null) {
+                    detail.setCurrFishNum((int) Math.max(0L, detail.getHistoryFishNum() + newFish));
+                }
+                detail.setDifferenceData(-actualDelta);
+                detail.setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
+                zkPondFishDetailController.updateFishDetail(detail.build_addType(PondFishDetailAddTypeEnum.ADD.getAddType()));
+            }
+            backfillFromDetail(reqVO, detail, oldFish, actualDelta, refreshOriginOnReq);
+        } else if (StringUtils.equals(DataReviseTypeEnum.DEAD.getReviseType(), reviseType)) {
+            Long detailId = resolveDetailId(busId, reqVO != null ? reqVO.getFishDead() : null);
+            ZkPondFishDetailDO detail = detailId != null ? zkPondFishDetailService.getById(detailId) : null;
+            if (detail == null) {
+                throw new CommonException(403, "未找到需要修正的死亡记录");
+            }
+            long oldDead = detail.getFishNum() == null ? 0L : detail.getFishNum();
+            long delta = diffDecimal.longValue();
+            long newDead = Math.max(0L, oldDead + delta);
+            long actualDelta = newDead - oldDead;
+            if (actualDelta != 0L) {
+                detail.build_reviseLog(String.valueOf(oldDead), -actualDelta);
+                detail.setFishNum(newDead);
+                if (detail.getHistoryFishNum() != null) {
+                    detail.setCurrFishNum((int) Math.max(0L, detail.getHistoryFishNum() - newDead));
+                }
+                detail.setDifferenceData(-actualDelta);
+                detail.setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
+                zkPondFishDetailController.updateFishDetail(detail.build_addType(PondFishDetailAddTypeEnum.DEAD.getAddType()));
+            }
+            backfillFromDetail(reqVO, detail, oldDead, actualDelta, refreshOriginOnReq);
+        } else if (StringUtils.equals(DataReviseTypeEnum.SPLIT.getReviseType(), reviseType)) {
+            Long detailId = resolveDetailId(busId, reqVO != null ? reqVO.getFishSplit() : null);
+            ZkPondFishDetailDO detail = detailId != null ? zkPondFishDetailService.getById(detailId) : null;
+            if (detail == null) {
+                throw new CommonException(403, "未找到需要修正的分池记录");
+            }
+            long oldSplit = detail.getFishNum() == null ? 0L : detail.getFishNum();
+            long delta = diffDecimal.longValue();
+            long newSplit = Math.max(0L, oldSplit + delta);
+            long actualDelta = newSplit - oldSplit;
+            if (actualDelta != 0L) {
+                detail.build_reviseLog(String.valueOf(oldSplit), -actualDelta);
+                detail.setFishNum(newSplit);
+                if (detail.getHistoryFishNum() != null) {
+                    detail.setCurrFishNum((int) Math.max(0L, detail.getHistoryFishNum() - newSplit));
+                }
+                if (detail.getTargetCurrFishNum() != null) {
+                    detail.setTargetCurrFishNum((int) Math.max(0L, detail.getTargetCurrFishNum() + actualDelta));
+                }
+                detail.setDifferenceData(-actualDelta);
+                detail.setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
+                zkPondFishDetailController.updateFishDetail(detail.build_addType(PondFishDetailAddTypeEnum.SPLIT.getAddType()));
+            }
+            backfillFromDetail(reqVO, detail, oldSplit, actualDelta, refreshOriginOnReq);
+        } else if (StringUtils.equals(DataReviseTypeEnum.FEED.getReviseType(), reviseType)) {
+            Long feedId = busId != null ? busId : (reqVO != null && reqVO.getFeedingLog() != null ? reqVO.getFeedingLog().getId() : null);
+            ZkFeedingLogDO feedingLog = feedId != null ? zkFeedingLogService.getById(feedId) : null;
+            if (feedingLog == null) {
+                throw new CommonException(403, "未找到需要修正的投喂记录");
+            }
+            BigDecimal oldFeed = feedingLog.getFeedCount() == null ? BigDecimal.ZERO : feedingLog.getFeedCount();
+            BigDecimal newFeed = oldFeed.add(diffDecimal);
+            if (newFeed.compareTo(BigDecimal.ZERO) < 0) {
+                newFeed = BigDecimal.ZERO;
+            }
+            BigDecimal actualDelta = newFeed.subtract(oldFeed);
+            if (actualDelta.compareTo(BigDecimal.ZERO) != 0) {
+                feedingLog.build_reviseLog(oldFeed.stripTrailingZeros().toPlainString());
+                feedingLog.setFeedCount(newFeed);
+                if (feedingLog.getFeedingPrice() != null) {
+                    feedingLog.setFeedingCost(EasyBigDecimalUtil.multiply(newFeed, feedingLog.getFeedingPrice()));
+                }
+                zkFeedingLogService.customUpdate(feedingLog);
+            }
+            if (reqVO != null) {
+                reqVO.setBusId(feedingLog.getId());
+                reqVO.setPondId(feedingLog.getPondId());
+                if (reqVO.getWorkshopId() == null) reqVO.setWorkshopId(feedingLog.getWorkshopId());
+                if (StringUtils.isBlank(reqVO.getWorkshopName())) reqVO.setWorkshopName(feedingLog.getWorkshopName());
+                if (StringUtils.isBlank(reqVO.getPondSystemName())) reqVO.setPondSystemName(feedingLog.getPondSystemName());
+                if (StringUtils.isBlank(reqVO.getPondNum())) reqVO.setPondNum(feedingLog.getPondNum());
+                if (StringUtils.isBlank(reqVO.getPondName())) reqVO.setPondName(feedingLog.getPondName());
+                if (StringUtils.isBlank(reqVO.getPondDetailNum())) reqVO.setPondDetailNum(feedingLog.getPondDetailNum());
+                if (reqVO.getDeptId() == null) reqVO.setDeptId(feedingLog.getDeptId());
+                if (refreshOriginOnReq) {
+                    reqVO.setOriginData(oldFeed.stripTrailingZeros().toPlainString());
+                    reqVO.setDifferenceData(actualDelta.stripTrailingZeros().toPlainString());
+                    reqVO.setChangeRatio(calcRatioStr(actualDelta, oldFeed));
+                }
+            }
+        } else if (StringUtils.equals(DataReviseTypeEnum.POND.getReviseType(), reviseType)) {
+            Long targetPondId = busId != null ? busId
+                    : (pondId != null ? pondId : (reqVO != null && reqVO.getPondData() != null ? reqVO.getPondData().getId() : null));
+            ZkPondDO pondData = targetPondId != null ? zkPondService.getZkPond(targetPondId) : null;
+            if (pondData == null) {
+                throw new CommonException(403, "未找到需要修正的存塘记录");
+            }
+            long oldFish = pondData.getFishNum() == null ? 0L : pondData.getFishNum();
+            long delta = diffDecimal.longValue();
+            long newFish = Math.max(0L, oldFish + delta);
+            long actualDelta = newFish - oldFish;
+            if (actualDelta != 0L) {
+                pondData.build_reviseLog(String.valueOf(oldFish));
+                pondData.setFishNum(newFish);
+                pondData.build_totalWeight();
+                zkPondService.updateById(pondData);
+                // 同步更新 zk_pond_fish，避免后续投喂/统计读取陈旧存塘鱼数把修正值覆盖回去
+                ZkPondFishDO pondFish = zkPondFishService.getByPondId(pondData.getId());
+                if (pondFish == null) {
+                    zkPondController.sync_pondFish();
+                } else {
+                    pondFish.setFishNum(newFish);
+                    if (StringUtils.isNotBlank(pondFish.getDetailJson())) {
+                        try {
+                            DetailJson parsed = JSON.parseObject(pondFish.getDetailJson(), DetailJson.class);
+                            if (parsed != null && EasyListUtil.isNotEmpty(parsed.getDetailJson())
+                                    && parsed.getDetailJson().size() == 1) {
+                                parsed.getDetailJson().get(0).setFishNum(newFish);
+                                pondFish.setDetailJson(JSON.toJSONString(parsed));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    zkPondFishService.customUpdate(pondFish);
+                }
+            }
+            if (reqVO != null) {
+                reqVO.setBusId(pondData.getId());
+                reqVO.setPondId(pondData.getId());
+                if (reqVO.getWorkshopId() == null) reqVO.setWorkshopId(pondData.getWorkshopId());
+                if (StringUtils.isBlank(reqVO.getWorkshopName())) reqVO.setWorkshopName(pondData.getWorkshopName());
+                if (StringUtils.isBlank(reqVO.getPondSystemName())) reqVO.setPondSystemName(pondData.getPondSystemName());
+                if (reqVO.getPondSystemId() == null) reqVO.setPondSystemId(pondData.getPondSystemId());
+                if (StringUtils.isBlank(reqVO.getPondNum())) reqVO.setPondNum(pondData.getPondNum());
+                if (StringUtils.isBlank(reqVO.getPondName())) reqVO.setPondName(pondData.getPondName());
+                if (StringUtils.isBlank(reqVO.getPondDetailNum())) reqVO.setPondDetailNum(pondData.getPondDetailNum());
+                if (reqVO.getDeptId() == null) reqVO.setDeptId(pondData.getDeptId());
+                if (refreshOriginOnReq) {
+                    reqVO.setOriginData(String.valueOf(oldFish));
+                    reqVO.setDifferenceData(String.valueOf(actualDelta));
+                    reqVO.setChangeRatio(calcRatioStr(BigDecimal.valueOf(actualDelta), BigDecimal.valueOf(oldFish)));
+                }
+            }
+        } else {
+            throw new CommonException(403, "错误修正类型");
+        }
+    }
+
+    private Long resolveDetailId(Long busId, ZkPondFishDetailDO fallbackObj) {
+        if (busId != null) {
+            return busId;
+        }
+        return fallbackObj != null ? fallbackObj.getId() : null;
+    }
+
+    private void backfillFromDetail(ZkDataReviseBaseVO reqVO, ZkPondFishDetailDO detail,
+                                    long oldFish, long actualDelta, boolean refreshOriginOnReq) {
+        if (reqVO == null || detail == null) {
+            return;
+        }
+        reqVO.setBusId(detail.getId());
+        reqVO.setPondId(detail.getPondId());
+        if (reqVO.getWorkshopId() == null) reqVO.setWorkshopId(detail.getWorkshopId());
+        if (StringUtils.isBlank(reqVO.getWorkshopName())) reqVO.setWorkshopName(detail.getWorkshopName());
+        if (StringUtils.isBlank(reqVO.getPondSystemName())) reqVO.setPondSystemName(detail.getPondSystemName());
+        if (StringUtils.isBlank(reqVO.getPondNum())) reqVO.setPondNum(detail.getPondNum());
+        if (StringUtils.isBlank(reqVO.getPondName())) reqVO.setPondName(detail.getPondName());
+        if (StringUtils.isBlank(reqVO.getPondDetailNum())) reqVO.setPondDetailNum(detail.getPondDetailNum());
+        if (reqVO.getDeptId() == null) reqVO.setDeptId(detail.getDeptId());
+        if (refreshOriginOnReq) {
+            reqVO.setOriginData(String.valueOf(oldFish));
+            reqVO.setDifferenceData(String.valueOf(actualDelta));
+            reqVO.setChangeRatio(calcRatioStr(BigDecimal.valueOf(actualDelta), BigDecimal.valueOf(oldFish)));
+        }
+    }
+
+    private void syncAllStatistics() {
+        try {
+            zkBiologyCapitalController.genLog();
+        } catch (Exception e) {
+            log.warn("[ZkDataReviseController] sync biology capital failed: {}", e.getMessage());
+        }
+        try {
+            zkFishOperationLogController.genLog();
+        } catch (Exception e) {
+            log.warn("[ZkDataReviseController] sync fish operation log failed: {}", e.getMessage());
+        }
+        try {
+            zkPondFishDetailController.syncStatic();
+        } catch (Exception e) {
+            log.warn("[ZkDataReviseController] sync static failed: {}", e.getMessage());
+        }
+    }
+
+    private static BigDecimal parseDecimalSafe(String val) {
+        if (StringUtils.isBlank(val)) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(val.trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
+    }
+
+    private static String calcRatioStr(BigDecimal diff, BigDecimal origin) {
+        if (diff == null || origin == null || origin.compareTo(BigDecimal.ZERO) == 0) {
+            return "0";
+        }
+        return diff.divide(origin, 2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
     }
 
     @DeleteMapping("/delete")
@@ -177,11 +406,9 @@ public class ZkDataReviseController {
 
     @GetMapping("/export-excel")
     @Operation(summary = "导出数据修正记录 Excel")
-    // @OperateLog(type = EXPORT)
     public void exportZkDataReviseExcel(@Valid ZkDataReviseExportReqVO exportReqVO,
               HttpServletResponse response) throws IOException {
         List<ZkDataReviseDO> list = zkDataReviseService.getZkDataReviseList(exportReqVO);
-        // 导出 Excel
         List<ZkDataReviseExcelVO> datas = BeanUtils.toBean(list, ZkDataReviseExcelVO.class);
         ExcelUtils.write(response, "数据修正记录.xls", "数据", ZkDataReviseExcelVO.class, datas);
     }

@@ -47,28 +47,24 @@ public class GenFishStatisticsLogSchedule {
      */
     @Scheduled(cron = "1 1 0/3 * * ?")
     public void scheduleMethod() {
-         if(EnvInfo.isDev()) { //  || true
-             log.warn(String.format("%s 测试环境无需执行统计定时入库", "GenFishStatisticsLogSchedule"));
-             return;
-         }
         RLock lock = redissonClient.getLock(LOCK_KEY);
         // 尝试加锁
         if (lock.tryLock()) {
             try {
                 execute();
-                EmailUtil.send("定时任务生成zk_fish_operation_log统计数据-结束", "任务执行完成。");
+                if (!EnvInfo.isDev()) {
+                    EmailUtil.send("定时任务生成zk_fish_operation_log统计数据-结束", "任务执行完成。");
+                }
             } catch (Exception ex) {
                 log.error("GenFishStatisticsLogSchedule [messageResend][执行异常]", ex);
-                EmailUtil.send("定时任务生成zk_fish_operation_log统计数据-异常", ExceptionUtil.getStackTrace(ex));
+                if (!EnvInfo.isDev()) {
+                    EmailUtil.send("定时任务生成zk_fish_operation_log统计数据-异常", ExceptionUtil.getStackTrace(ex));
+                }
             } finally {
                 lock.unlock();
             }
         } else {
             log.warn(String.format("%s 抢锁失败", "GenFishStatisticsLogSchedule"));
-            String subject = String.format("【定时任务生成统计数据-抢锁失败】,middle,redis锁key:%s", LOCK_KEY);
-            String content = String.format("具体异常：%s", "抢锁失败");
-            EmailUtil.send(subject, content);
-            log.error(subject, content);
         }
     }
 

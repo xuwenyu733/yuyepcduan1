@@ -2,11 +2,14 @@ package cn.iocoder.yudao.module.fish.service.zkpondfish;
 
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJson;
+import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJsonItem;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
 import cn.iocoder.yudao.module.fish.service.dictdata.DictDataService;
 import cn.iocoder.yudao.module.fish.service.dictdata.vo.DictDataVo;
 import cn.iocoder.yudao.module.fish.service.zkpond.ZkPondService;
+import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -151,19 +154,24 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
 
     @Override
     public void updatePush(ZkPondFishDetailDO zkPondFishDetailDO, Long differenceData) {
-        // 1. 获取数据
+        // differenceData = 原投放数 - 新投放数；投放增量 pushDelta = -differenceData
         ZkPondFishDO pondFishDO = getByPondId(zkPondFishDetailDO.getPondId());
-        if(pondFishDO == null) return;
-        // 2. 执行修改
-        Long fishNum = pondFishDO.build_specInfo(zkPondFishDetailDO.getFishSpec()).getFishNum();
-        Long newFishNum = fishNum - differenceData;
-        pondFishDO.build_specInfo(zkPondFishDetailDO.getFishSpec()).build_pushFishNum(-differenceData).setFishNum(newFishNum);
+        if (pondFishDO == null) return;
+        long diff = differenceData == null ? 0L : differenceData;
+        long pushDelta = -diff;
+        long currentFish = pondFishDO.build_specInfo(zkPondFishDetailDO.getFishSpec()).getFishNum() == null
+                ? 0L : pondFishDO.getFishNum();
+        long newFishNum = Math.max(0L, currentFish + pushDelta);
+        long currentPush = pondFishDO.getPushFishNum() == null ? 0L : pondFishDO.getPushFishNum();
+        pondFishDO.setPushFishNum(Math.max(0L, currentPush + pushDelta));
+        pondFishDO.setFishNum(newFishNum);
+        adjustDetailJsonDelta(pondFishDO, zkPondFishDetailDO, pushDelta);
         zkPondFishMapper.updateById(pondFishDO);
         // 3. 同步数据到 zk_pond
         zkPondService.customUpdateById(new ZkPondDO(zkPondFishDetailDO.getPondId(), newFishNum,
-                zkPondFishDetailDO.getBatchNumber()).build_fishSpec(pondFishDO.getInitFishSpec()));
+                zkPondFishDetailDO.getBatchNumber()).build_fishSpec(pondFishDO.getCurrFishSpec() != null ? pondFishDO.getCurrFishSpec() : pondFishDO.getInitFishSpec()));
         // 4. 同步 批次信息
-        updatePushByBatchNumber(zkPondFishDetailDO.getBatchNumber(), -differenceData, zkPondFishDetailDO);
+        updatePushByBatchNumber(zkPondFishDetailDO.getBatchNumber(), pushDelta, zkPondFishDetailDO);
     }
     public void updatePushByBatchNumber(String batchNumber, Long differenceData, ZkPondFishDetailDO zkPondFishDetailDO) {
         if(StringUtils.isEmpty(batchNumber)) return;
@@ -175,17 +183,75 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
 
     @Override
     public void updateDead(ZkPondFishDetailDO zkPondFishDetailDO, Long differenceData) {
-        // 1. 获取数据
+        // differenceData = 原死亡数 - 新死亡数；死亡增量 deadDelta = -differenceData
+        // 若死亡数增加（deadDelta > 0），存塘活鱼减少 deadDelta，累计死亡数增加 deadDelta
         ZkPondFishDO pondFishDO = getByPondId(zkPondFishDetailDO.getPondId());
-        if(pondFishDO == null) return;
-        // 2. 执行修改
-        Long fishNum = pondFishDO.getFishNum();
-        Long newFishNum = fishNum - differenceData;
+        if (pondFishDO == null) return;
+        long diff = differenceData == null ? 0L : differenceData;
+        long deadDelta = -diff;
+        long currentFish = pondFishDO.getFishNum() == null ? 0L : pondFishDO.getFishNum();
+        long newFishNum = Math.max(0L, currentFish - deadDelta);
+        long currentDead = pondFishDO.getDeadFishNum() == null ? 0L : pondFishDO.getDeadFishNum();
+        pondFishDO.setDeadFishNum(Math.max(0L, currentDead + deadDelta));
         pondFishDO.setFishNum(newFishNum);
+        adjustDetailJsonDelta(pondFishDO, zkPondFishDetailDO, -deadDelta);
         zkPondFishMapper.updateById(pondFishDO);
         // 3. 同步数据到 zk_pond
-        // zkPondService.updateFishNum(zkPondFishDetailDO.getPondId(), newFishNum);
-        zkPondService.customUpdateById(new ZkPondDO(zkPondFishDetailDO.getPondId(), newFishNum, zkPondFishDetailDO.getBatchNumber()));
+        ZkPondDO pondUpdate = new ZkPondDO(zkPondFishDetailDO.getPondId(), newFishNum, zkPondFishDetailDO.getBatchNumber());
+        if (pondFishDO.getCurrFishSpec() != null) {
+            pondUpdate.build_fishSpec(pondFishDO.getCurrFishSpec());
+        }
+        zkPondService.customUpdateById(pondUpdate);
+        // 4. 同步批次死亡信息
+        if (StringUtils.isNotEmpty(zkPondFishDetailDO.getBatchNumber())) {
+            ZkPondFishDO batchFishDO = getByBatchNumber(zkPondFishDetailDO.getBatchNumber());
+            if (batchFishDO != null) {
+                long batchLive = batchFishDO.getFishNum() == null ? 0L : batchFishDO.getFishNum();
+                long batchDead = batchFishDO.getDeadFishNum() == null ? 0L : batchFishDO.getDeadFishNum();
+                batchFishDO.setFishNum(Math.max(0L, batchLive - deadDelta));
+                batchFishDO.setDeadFishNum(Math.max(0L, batchDead + deadDelta));
+                zkPondFishMapper.updateById(batchFishDO);
+            }
+        }
+    }
+
+    private void adjustDetailJsonDelta(ZkPondFishDO pondFishDO, ZkPondFishDetailDO detailDO, long liveFishDelta) {
+        if (pondFishDO == null || liveFishDelta == 0L || StringUtils.isBlank(pondFishDO.getDetailJson())) {
+            return;
+        }
+        try {
+            DetailJson parsed = JSON.parseObject(pondFishDO.getDetailJson(), DetailJson.class);
+            if (parsed == null || EasyListUtil.isEmpty(parsed.getDetailJson())) {
+                return;
+            }
+            List<DetailJsonItem> items = parsed.getDetailJson();
+            DetailJsonItem matched = null;
+            if (detailDO != null && StringUtils.isNotBlank(detailDO.getProductNo())) {
+                for (DetailJsonItem item : items) {
+                    if (item != null && StringUtils.equals(item.getProductNo(), detailDO.getProductNo())) {
+                        matched = item;
+                        break;
+                    }
+                }
+            }
+            if (matched == null && detailDO != null && StringUtils.isNotBlank(detailDO.getFishTypes())) {
+                for (DetailJsonItem item : items) {
+                    if (item != null && StringUtils.equals(item.getFishType(), detailDO.getFishTypes())) {
+                        matched = item;
+                        break;
+                    }
+                }
+            }
+            if (matched == null && items.size() == 1) {
+                matched = items.get(0);
+            }
+            if (matched != null) {
+                long cur = matched.getFishNum() == null ? 0L : matched.getFishNum();
+                matched.setFishNum(Math.max(0L, cur + liveFishDelta));
+                pondFishDO.setDetailJson(JSON.toJSONString(parsed));
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /**

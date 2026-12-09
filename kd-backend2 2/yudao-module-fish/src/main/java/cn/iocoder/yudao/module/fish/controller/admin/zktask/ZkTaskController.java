@@ -89,7 +89,15 @@ public class ZkTaskController {
     public CommonResult<Long> createZkTask(@Valid @RequestBody ZkTaskCreateReqVO createReqVO) {
         // 1. 初始化 时间 区间
         createReqVO.build_timeInfo();
-        return success(zkTaskService.createZkTask(createReqVO).getId());
+        ZkTaskDO created = zkTaskService.createZkTask(createReqVO);
+        if (created.getUserId() != null) {
+            try {
+                notifyNeedReadTask(created.getUserId());
+            } catch (Exception e) {
+                log.warn("下发任务通知异常: {}", e.getMessage());
+            }
+        }
+        return success(created.getId());
     }
 
     @PostMapping("/create4App")
@@ -204,6 +212,7 @@ public class ZkTaskController {
      * @return 需要 通知 用户 知晓的任务
      */
     public String notifyNeedReadTask(Long userId) {
+        if (userId == null) return null;
         // 1. 获取 未读任务
         ZkTaskDO zkTaskDO = new ZkTaskDO().setUserId(userId).setStatus(TaskStatusEnum.NEED_READ.getValue());
         List<ZkTaskDO> list = zkTaskService.selectByQuery(new QueryWrapper<>(zkTaskDO));
@@ -211,26 +220,42 @@ public class ZkTaskController {
         // 2. 执行通知
         List<Long> taskIds = plusRedisService.selectArr(RedisKeyConstants.HAD_NOTIFY_FISH_TASK_KEY, Long.class);
         if(taskIds == null) taskIds = new ArrayList<>();
-        String msg = "";
-        ZkTaskDO curr = null;
+        String lastMsg = "";
+        boolean updated = false;
         for(ZkTaskDO currTask : list) {
             if(taskIds.contains(currTask.getId())) continue;
-            AdminUserRespDTO user = adminUserApi.getUser(Long.parseLong(currTask.getCreator()));
-            if(user == null) continue;
-            msg = String.format("%s于%s下发任务：%s，请尽快完成并在App端填写任务反馈！", user.getNickname(),
+            String senderName = "上级管理";
+            try {
+                if (StringUtils.isNumeric(currTask.getCreator())) {
+                    AdminUserRespDTO user = adminUserApi.getUser(Long.parseLong(currTask.getCreator()));
+                    if (user != null && StringUtils.isNotBlank(user.getNickname())) {
+                        senderName = user.getNickname();
+                    }
+                } else if (StringUtils.isNotBlank(currTask.getCreator())) {
+                    senderName = currTask.getCreator();
+                }
+            } catch (Exception ignored) {}
+            String msg = String.format("%s于%s下发任务：%s，请及时查收并执行！", senderName,
                     EasyDateUtil.format(currTask.getCreateTime(), "yyyy-MM-dd HH:mm:ss"),
                     currTask.getTaskName());
-            curr = currTask;
-            break;
+            Map<String, String> notifyMeta = new HashMap<>();
+            notifyMeta.put("userId", String.valueOf(userId));
+            notifyMeta.put("msg", msg);
+            notifyMeta.put("pageUrl", "/task/zk-task?taskId=" + currTask.getId());
+            try {
+                baseNotifyService.insertNotifyByMap(notifyMeta);
+            } catch (Exception e) {
+                log.warn("写入任务站内信失败(taskId={}): {}", currTask.getId(), e.getMessage());
+            }
+            taskIds.add(currTask.getId());
+            lastMsg = msg;
+            updated = true;
         }
-        if(StringUtil.isNotEmptyWith0(msg) && curr != null) {
-            baseNotifyService.insertNotify(userId, msg);
-            // 3. 缓存 该任务 已经通知
-            taskIds.add(curr.getId());
+        if (updated) {
             plusRedisService.insertStr(RedisKeyConstants.HAD_NOTIFY_FISH_TASK_KEY, JSON.toJSONString(taskIds), RedisKeyConstants.NOTIFY_EXPIRE);
         }
 
-        return msg;
+        return lastMsg;
     }
 
     @GetMapping("/page")

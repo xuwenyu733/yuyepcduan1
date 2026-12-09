@@ -57,6 +57,7 @@ public interface ZkFishOperationLogMapper extends BaseMapperX<ZkFishOperationLog
                 .likeIfPresent(ZkFishOperationLogDO::getUserName, reqVO.getUserName())
                 .eqIfPresent(ZkFishOperationLogDO::getDeptId, reqVO.getDeptId())
                 .eqIfPresent(ZkFishOperationLogDO::getFid, reqVO.getFid())
+                .orderByDesc(ZkFishOperationLogDO::getLogDay)
                 .orderByDesc(ZkFishOperationLogDO::getId);
         if(StringUtils.isNotBlank(reqVO.getFishSpecStr())) {
             if(reqVO.getFishSpecStr().contains("-")) {
@@ -111,6 +112,7 @@ public interface ZkFishOperationLogMapper extends BaseMapperX<ZkFishOperationLog
                 .likeIfPresent(ZkFishOperationLogDO::getUserName, reqVO.getUserName())
                 .eqIfPresent(ZkFishOperationLogDO::getDeptId, reqVO.getDeptId())
                 .eqIfPresent(ZkFishOperationLogDO::getFid, reqVO.getFid())
+                .orderByDesc(ZkFishOperationLogDO::getLogDay)
                 .orderByDesc(ZkFishOperationLogDO::getId));
     }
 

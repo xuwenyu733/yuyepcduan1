@@ -120,6 +120,13 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
         } else if("2".equals(pageReqVO.getPondType())) { // 混合
             queryWrapper.like("zp.batch_number", "%,%");
         }
+        queryWrapper.eq("zp.deleted", 0).eq("zpfd.deleted", 0)
+                .eq(pageReqVO.getPondId() != null, "zpfd.pond_id", pageReqVO.getPondId())
+                .eq(pageReqVO.getWorkshopId() != null, "zpfd.workshop_id", pageReqVO.getWorkshopId())
+                .eq(StringUtils.isNotBlank(pageReqVO.getPondNum()), "zpfd.pond_num", pageReqVO.getPondNum())
+                .eq(StringUtils.isNotBlank(pageReqVO.getPondDetailNum()), "zpfd.pond_detail_num", pageReqVO.getPondDetailNum())
+                .eq(StringUtils.isNotBlank(pageReqVO.getFishTypes()), "zpfd.fish_types", pageReqVO.getFishTypes())
+                .orderByDesc("zpfd.create_time", "zpfd.id");
         Page<ZkPondFishDetailDO> page = new Page<>(pageReqVO.getPageNo(), pageReqVO.getPageSize());
         IPage<ZkPondFishDetailDO> zkPondFishDetailDOIPage = zkPondFishDetailMapper.customPage(page, queryWrapper);
         // return zkPondFishDetailMapper.selectPage(pageReqVO);
@@ -213,11 +220,15 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
         if(EasyListUtil.isEmpty(pondList)) return new ArrayList<>();
         // 2. 如果有 则需要 添加统计记录
         List<ZkFishOperationLogDO> collect = pondList.stream().map(obj -> {
+            long currNum = obj.getFishNum() != null ? obj.getFishNum() : 0L;
+            String specStr = obj.getFishSpec() != null ? obj.getFishSpec().toString() : "0";
             ZkFishOperationLogDO logDO = new ZkFishOperationLogDO(obj.getWorkshopId(), obj.getPondSystemId(), obj.getPondNum(), obj.getId(),
                     obj.getWorkshopName(), obj.getPondSystemName(), obj.getPondName(), logDay, FishOperationLogTypeEnum.POND.getLogType())
-                    .build_base(obj.getFishSpec()+"", obj.getFishTypes(), null, new BigDecimal(0), Long.parseLong(obj.getFishNum()+""),
+                    .build_pondDetailNum(obj.getPondDetailNum())
+                    .build_base(specStr, obj.getFishTypes(), null, new BigDecimal(0), currNum,
                             new BigDecimal(0), obj.getTotalWeight(), null)
                     .build_other(obj.getCurrFeedCount(), obj.getAccumulateFeedCount(), obj.getActuralRadio(), obj.getCurrCost(), obj.getBiologyCost())
+                    .setBatchNumber(obj.getBatchNumber())
                     .setUserId(obj.getUserId()).setDeptId(obj.getDeptId()).setTenantId(obj.getTenantId());
             return logDO;
         }).collect(Collectors.toList());

@@ -17,8 +17,8 @@ public class ZkFeedingLogUpdateReqVO extends ZkFeedingLogBaseVO {
     @NotNull(message = "编号不能为空")
     private Long id;
 
-    private Long originData; // 原数据
-    private Long differenceData; // 差值
+    private BigDecimal originData; // 原数据
+    private BigDecimal differenceData; // 差值
     private BigDecimal changeRatio; // 变化比例
     private String reason; // 原因
 

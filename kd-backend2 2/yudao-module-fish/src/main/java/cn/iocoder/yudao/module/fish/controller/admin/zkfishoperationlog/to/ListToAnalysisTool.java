@@ -2,6 +2,7 @@ package cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.to;
 
 import cn.iocoder.yudao.framework.common.util.collection.MapUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
+import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EmailUtil;
 import cn.iocoder.yudao.framework.common.util.easy.StringUtil;
@@ -20,11 +21,15 @@ import cn.iocoder.yudao.module.fish.service.zkpondfish.ZkPondFishService;
 import cn.iocoder.yudao.module.fish.service.zkpondfishdetail.ZkPondFishDetailService;
 import com.alibaba.fastjson.JSON;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.Resource;
+import javax.sql.DataSource;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -54,6 +59,9 @@ public class ListToAnalysisTool {
 
     @Resource
     private ZkPondFishDetailService zkPondFishDetailService;
+
+    @Resource
+    private DataSource dataSource;
 
     /**
      * 根据 死亡记录 从 批次、车间、系统、存塘 几个维度得到汇总结果
@@ -160,32 +168,35 @@ public class ListToAnalysisTool {
     }
 
     public List<ZkFishOperationLogDO> pondAnalysisExecute(String dayStr, List<ZkPondFishDetailDO> list) {
-        // 1. 存塘维度
+        // 1. 存塘维度（按 pondId 分组，避免历史数据 pondDetailNum 为空时漏算进死亡记录）
         List<ZkFishOperationLogDO> res = new ArrayList<>();
-        // 2. 时间已经分好，按存塘分组
-        Map<String, List<ZkPondFishDetailDO>> collect = list.stream().filter(obj -> StringUtil.isNotEmptyWith0(obj.getPondDetailNum())).collect(Collectors.groupingBy(ZkPondFishDetailDO::getPondDetailNum));
-        for(String item : collect.keySet()) {
+        Map<Long, List<ZkPondFishDetailDO>> collect = list.stream()
+                .filter(obj -> obj.getPondId() != null)
+                .collect(Collectors.groupingBy(ZkPondFishDetailDO::getPondId));
+        for(Long pondId : collect.keySet()) {
             // 2.1 构建基础汇总信息对象
-            List<ZkPondFishDetailDO> tempList = collect.get(item);
+            List<ZkPondFishDetailDO> tempList = collect.get(pondId);
             ZkPondFishDetailDO first = tempList.get(0);
-            // Long workshopId, Long pondSystemId, String pondNum, Long pondId, String workshopName, String pondSystemName, String pondName, String logDay, String logType
-            ZkFishOperationLogDO temp = new ZkFishOperationLogDO(first.getWorkshopId(), null, first.getPondNum(), first.getPondId(), first.getWorkshopName(), first.getPondSystemName(), first.getPondName(), dayStr,
+            ZkFishOperationLogDO temp = new ZkFishOperationLogDO(first.getWorkshopId(), null, first.getPondNum(), pondId, first.getWorkshopName(), first.getPondSystemName(), first.getPondName(), dayStr,
                     FishOperationLogTypeEnum.POND.getLogType()).build_pondDetailNum(first.getPondDetailNum());
             // 2.2 汇总 死亡数量
             for(ZkPondFishDetailDO detail : tempList) {
                 temp.add_dayFishNum(detail.getFishNum());
             }
             temp.build_info(first.getProductNo(), first.getFishTypes(), first.getFishSpec(), FishOperationLogTypeEnum.POND.getLogType())
+                    .setBatchNumber(first.getBatchNumber())
                     .setTenantId(first.getTenantId()).setDeptId(first.getDeptId()).setUserId(first.getUserId());
             res.add(temp);
         }
-        // 3. 汇总分析
 
         return res;
     }
 
     public Integer syncNewData(List<ZkFishOperationLogDO> res) {
-        if(EasyListUtil.isEmpty(res)) return 0;
+        if(EasyListUtil.isEmpty(res)) {
+            reconcilePondDeathLogs();
+            return 0;
+        }
         // 1.1 从 zk_pond、zk_specs_log、zk_biology_capital 中获取实际饵料系数、预估饵料系数、累计投喂、当前投喂、当前成本、生物资产
         Set<Long> pondSet = res.stream().map(ZkFishOperationLogDO::getPondId).collect(Collectors.toSet());
         Map<Long, ZkPondDO> pondMap = zkPondService.selectMapByPondIds(pondSet);
@@ -220,6 +231,9 @@ public class ListToAnalysisTool {
         // 3. 执行更新
         zkFishOperationLogService.customUpdateBatch(needUpdate);
 
+        // 4. 全量对齐死亡日志(zk_pond_fish_detail add_type='-2')、存塘记录(zk_pond/zk_pond_fish)与死亡记录(zk_fish_operation_log log_type='-2.4')
+        reconcilePondDeathLogs();
+
         return res.size();
     }
 
@@ -229,63 +243,411 @@ public class ListToAnalysisTool {
      */
     public void useSqlStaticValue(List<ZkFishOperationLogDO> needUpdate) {
         if(EasyListUtil.isEmpty(needUpdate)) return;
-        // 1. 查询当前的投喂统计(当日、累计)
+        // 1. 查询当前的投喂统计(当日、累计)，注意当日投喂仅覆盖 log_day == 当天 的行，避免覆盖历史日期行
         handFeed(needUpdate);
-        // 2. 查询 当前 死亡统计(当前、累计)
+        // 2. 查询 7日死亡统计（不再使用 CURDATE() 的 today_death 覆盖历史 log_day 的 dayFishNum）
         handleDead(needUpdate);
     }
 
     private void handFeed(List<ZkFishOperationLogDO> needUpdate) {
         try {
+            String todayStr = LocalDate.now().toString();
             List<Map<String, Object>> feedMapList = zkFeedingLogService.staticFeedInfo();
             for(Map<String, Object> o : feedMapList) {
                 Long pondId = (Long) o.get("pond_id");
-                ZkFishOperationLogDO curr = null;
-                for(ZkFishOperationLogDO item : needUpdate) {
-                    if(Objects.equals(item.getPondId(), pondId)) curr = item;
-                }
-                if(curr == null) continue;
-                // 2. 设置 当前值
                 BigDecimal curr_feed_count = (BigDecimal) o.get("curr_feed_count");
                 BigDecimal accumulate_feed_count = (BigDecimal) o.get("accumulate_feed_count");
-                curr.setCurrFeedCount(curr_feed_count)
-                        .setAccumulateFeedCount(accumulate_feed_count);
+                for(ZkFishOperationLogDO item : needUpdate) {
+                    if(!Objects.equals(item.getPondId(), pondId)) continue;
+                    item.setAccumulateFeedCount(accumulate_feed_count);
+                    if (StringUtils.equals(item.getLogDay(), todayStr)) {
+                        item.setCurrFeedCount(curr_feed_count);
+                    }
+                }
             }
         } catch (Exception e) {
-            String subject = String.format("【统计异常】", e.getMessage());
-            String content = String.format("更新 使用 sql统计的信息，部分数据因为 反复错误操作 导致 zk_fish_operation_log 统计数据不正确，使用SQL统计更加准确，添加投喂自动修复功能错误，数据：%s,error：%s", JSON.toJSONString(needUpdate), ExceptionUtil.getStackTrace(e));
-            EmailUtil.send(subject, content);
-            log.error(content);
+            log.warn("统计投喂自动对齐跳过: {}", e.getMessage());
         }
     }
 
     private void handleDead(List<ZkFishOperationLogDO> needUpdate) {
         try {
-            // List<Map<String, Object>> deadMapList = zkPondFishDetailService.staticDeadInfo();
+            String todayStr = LocalDate.now().toString();
             List<StaticDeadInfoVo3> deadMapList = zkPondFishDetailService.staticDeadInfo3();
             for(StaticDeadInfoVo3 o : deadMapList) {
                 Long pondId = o.getPondId();
-                ZkFishOperationLogDO curr = null;
-                for(ZkFishOperationLogDO item : needUpdate) {
-                    if(Objects.equals(item.getPondId(), pondId)) curr = item;
+                for(ZkFishOperationLogDO curr : needUpdate) {
+                    if(!Objects.equals(curr.getPondId(), pondId)) continue;
+                    long fish_num = o.getPondFishNum();
+                    BigDecimal recentDayMortalityRatePer = EasyBigDecimalUtil.divide(
+                            new BigDecimal(o.getSevenDayDeath()),
+                            EasyBigDecimalUtil.add(new BigDecimal(o.getSevenDayDeath()), new BigDecimal(fish_num)));
+                    curr.setRecentDayMortalityRate(o.getSevenDayDeath())
+                            .setRecentDayMortalityRatePer(recentDayMortalityRatePer);
+                    // 仅当该行确实是今天(todayStr)时，才写入今日死亡与最新总累计，绝不把 CURDATE() 的 0 覆盖到历史日期行！
+                    if (StringUtils.equals(curr.getLogDay(), todayStr)) {
+                        BigDecimal day_rate = EasyBigDecimalUtil.divide(
+                                new BigDecimal(o.getTodayDeath()),
+                                EasyBigDecimalUtil.add(new BigDecimal(o.getTodayDeath()), new BigDecimal(fish_num)));
+                        BigDecimal accumulate_rate = EasyBigDecimalUtil.divide(
+                                new BigDecimal(o.getTotalDeath()),
+                                EasyBigDecimalUtil.add(new BigDecimal(o.getTotalDeath()), new BigDecimal(fish_num)));
+                        curr.setDayFishNum(o.getTodayDeath())
+                                .setAccumulateFishNum(o.getTotalDeath())
+                                .setSurvivalRate(EasyBigDecimalUtil.subtract(new BigDecimal(1), accumulate_rate))
+                                .setDayRate(day_rate)
+                                .setAccumulateRate(accumulate_rate);
+                    }
                 }
-                if(curr == null) continue;
-                // 2. 设置 当前值
-                long fish_num = o.getPondFishNum();
-                BigDecimal day_rate = EasyBigDecimalUtil.divide(new BigDecimal(o.getTodayDeath()), EasyBigDecimalUtil.add(new BigDecimal(o.getTodayDeath()), new BigDecimal(fish_num)));
-                BigDecimal recentDayMortalityRatePer = EasyBigDecimalUtil.divide(new BigDecimal(o.getSevenDayDeath()), EasyBigDecimalUtil.add(new BigDecimal(o.getSevenDayDeath()), new BigDecimal(fish_num)));
-                BigDecimal accumulate_rate = EasyBigDecimalUtil.divide(new BigDecimal(o.getTotalDeath()), EasyBigDecimalUtil.add(new BigDecimal(o.getTotalDeath()), new BigDecimal(fish_num)));
-                curr.setDayFishNum(o.getTodayDeath()).setAccumulateFishNum(o.getTotalDeath())
-                        .setRecentDayMortalityRate(o.getSevenDayDeath()).setRecentDayMortalityRatePer(recentDayMortalityRatePer)
-                        .setSurvivalRate(EasyBigDecimalUtil.subtract(new BigDecimal(1), accumulate_rate))
-                        .setDayRate(day_rate).setAccumulateRate(accumulate_rate);
             }
-        } catch (NumberFormatException e) {
-            String subject = String.format("【统计异常】", e.getMessage());
-            String content = String.format("更新 使用 sql统计的信息，部分数据因为 反复错误操作 导致 zk_fish_operation_log 统计数据不正确，使用SQL统计更加准确，添加死亡自动修复功能错误，数据：%s,error：%s", JSON.toJSONString(needUpdate), ExceptionUtil.getStackTrace(e));
-            EmailUtil.send(subject, content);
-            log.error(content);
+        } catch (Exception e) {
+            log.warn("统计7日死亡率自动对齐跳过: {}", e.getMessage());
         }
+    }
+
+    /**
+     * 权威对账：保证死亡记录(zk_fish_operation_log -2.4)、死亡日志(zk_pond_fish_detail -2)与存塘记录(zk_pond/zk_pond_fish)逐池逐日严格一致。
+     * 使用 JdbcTemplate 绕过当前登录人的部门拦截裁剪，避免因不同角色访问导致统计口径漂移，同时自动补齐历史缺失字段。
+     */
+    public void reconcilePondDeathLogs() {
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+
+            // 1. 补齐 zk_pond_fish_detail 中历史缺失的 dept_id / pond_detail_num / pond_name / workshop_name / pond_system_name / pond_num
+            jdbc.update(
+                    "UPDATE zk_pond_fish_detail d " +
+                            "INNER JOIN zk_pond p ON p.id = d.pond_id AND p.deleted = b'0' " +
+                            "SET d.dept_id = IFNULL(d.dept_id, p.dept_id), " +
+                            "    d.tenant_id = IFNULL(d.tenant_id, p.tenant_id), " +
+                            "    d.pond_detail_num = IF(d.pond_detail_num IS NULL OR d.pond_detail_num = '', p.pond_detail_num, d.pond_detail_num), " +
+                            "    d.pond_name = IF(d.pond_name IS NULL OR d.pond_name = '', p.pond_name, d.pond_name), " +
+                            "    d.pond_num = IF(d.pond_num IS NULL OR d.pond_num = '', p.pond_num, d.pond_num), " +
+                            "    d.pond_system_name = IF(d.pond_system_name IS NULL OR d.pond_system_name = '', p.pond_system_name, d.pond_system_name), " +
+                            "    d.workshop_id = IFNULL(d.workshop_id, p.workshop_id), " +
+                            "    d.workshop_name = IF(d.workshop_name IS NULL OR d.workshop_name = '', p.workshop_name, d.workshop_name), " +
+                            "    d.batch_number = IF(d.batch_number IS NULL OR d.batch_number = '', p.batch_number, d.batch_number) " +
+                            "WHERE d.deleted = b'0' AND (d.dept_id IS NULL OR d.pond_detail_num IS NULL OR d.pond_detail_num = '')"
+            );
+
+            // 2. 对齐 zk_pond_fish.dead_fish_num 与死亡日志真实累计死亡量（注意不篡改已人工修正的当前存塘鱼数 fish_num）
+            jdbc.update(
+                    "UPDATE zk_pond_fish pf " +
+                            "LEFT JOIN (" +
+                            "    SELECT pond_id, SUM(fish_num) AS real_dead " +
+                            "    FROM zk_pond_fish_detail " +
+                            "    WHERE deleted = b'0' AND add_type = '-2' AND pond_id IS NOT NULL " +
+                            "    GROUP BY pond_id" +
+                            ") dt ON dt.pond_id = pf.pond_id " +
+                            "SET pf.dead_fish_num = IFNULL(dt.real_dead, 0) " +
+                            "WHERE pf.deleted = b'0' AND pf.pond_id IS NOT NULL " +
+                            "  AND IFNULL(pf.dead_fish_num, -1) <> IFNULL(dt.real_dead, 0)"
+            );
+
+            // 3. 清理同池同日同类型(-2.4)重复生成的死亡记录，保留最新一条
+            jdbc.update(
+                    "UPDATE zk_fish_operation_log a " +
+                            "INNER JOIN (" +
+                            "    SELECT pond_id, log_day, MAX(id) AS keep_id " +
+                            "    FROM zk_fish_operation_log " +
+                            "    WHERE deleted = b'0' AND log_type = '-2.4' AND pond_id IS NOT NULL AND log_day IS NOT NULL " +
+                            "    GROUP BY pond_id, log_day HAVING COUNT(*) > 1" +
+                            ") dup ON a.pond_id = dup.pond_id AND a.log_day = dup.log_day AND a.id < dup.keep_id " +
+                            "SET a.deleted = b'1' " +
+                            "WHERE a.deleted = b'0' AND a.log_type = '-2.4'"
+            );
+
+            // 4. 加载全部未删除鱼池与存塘统计
+            List<Map<String, Object>> pondRows = jdbc.queryForList(
+                    "SELECT p.id AS pond_id, p.workshop_id, p.workshop_name, p.pond_system_id, p.pond_system_name, " +
+                            "p.pond_num, p.pond_name, p.pond_detail_num, IFNULL(p.fish_num, 0) AS curr_pond_fish_num, " +
+                            "p.fish_types, p.fish_spec, p.batch_number, p.user_id, p.dept_id, p.tenant_id, " +
+                            "IFNULL(pf.push_fish_num, 0) AS pf_push_num, pf.batch_number AS pf_batch, pf.fish_types AS pf_fish_types " +
+                            "FROM zk_pond p " +
+                            "LEFT JOIN zk_pond_fish pf ON pf.pond_id = p.id AND pf.deleted = b'0' " +
+                            "WHERE p.deleted = b'0'"
+            );
+            if (pondRows.isEmpty()) return;
+            Map<Long, Map<String, Object>> pondInfoMap = new HashMap<>();
+            for (Map<String, Object> r : pondRows) {
+                pondInfoMap.put(((Number) r.get("pond_id")).longValue(), r);
+            }
+
+            // 5. 加载每日各类明细变动：用于推算历史某日结束时的批次存量 + 每日真实死亡量
+            List<Map<String, Object>> dailyMovements = jdbc.queryForList(
+                    "SELECT pond_id, DATE_FORMAT(create_time, '%Y-%m-%d') AS d_day, " +
+                            "SUM(CASE WHEN add_type = '-2' THEN IFNULL(fish_num, 0) ELSE 0 END) AS dead_num, " +
+                            "SUM(CASE WHEN add_type = '1' THEN IFNULL(fish_num, 0) ELSE 0 END) AS push_num, " +
+                            "SUM(CASE WHEN add_type = '-1' THEN IFNULL(fish_num, 0) ELSE 0 END) AS sale_num, " +
+                            "SUM(CASE WHEN add_type = '-3' AND (target_pond_id IS NULL OR target_pond_id <> pond_id) THEN IFNULL(fish_num, 0) ELSE 0 END) AS split_out_num, " +
+                            "MAX(CASE WHEN add_type = '-2' THEN fish_spec ELSE NULL END) AS dead_spec, " +
+                            "MAX(CASE WHEN add_type = '-2' THEN fish_types ELSE NULL END) AS dead_types, " +
+                            "MAX(CASE WHEN add_type = '-2' THEN product_no ELSE NULL END) AS dead_product_no, " +
+                            "MAX(CASE WHEN add_type = '-2' THEN batch_number ELSE NULL END) AS dead_batch " +
+                            "FROM zk_pond_fish_detail " +
+                            "WHERE deleted = b'0' AND pond_id IS NOT NULL AND create_time IS NOT NULL " +
+                            "GROUP BY pond_id, DATE_FORMAT(create_time, '%Y-%m-%d')"
+            );
+
+            // 分池转入
+            List<Map<String, Object>> splitInRows = jdbc.queryForList(
+                    "SELECT target_pond_id AS pond_id, DATE_FORMAT(create_time, '%Y-%m-%d') AS d_day, " +
+                            "SUM(IFNULL(fish_num, 0)) AS split_in_num " +
+                            "FROM zk_pond_fish_detail " +
+                            "WHERE deleted = b'0' AND add_type = '-3' AND target_pond_id IS NOT NULL " +
+                            "  AND (pond_id IS NULL OR target_pond_id <> pond_id) AND create_time IS NOT NULL " +
+                            "GROUP BY target_pond_id, DATE_FORMAT(create_time, '%Y-%m-%d')"
+            );
+
+            // pondId -> TreeMap<day, long[]{dead, netDelta}>
+            Map<Long, TreeMap<String, long[]>> pondDayDelta = new HashMap<>();
+            Map<Long, Long> pondTotalPushFromDetail = new HashMap<>();
+            Map<String, Map<String, Object>> deathMetaByPondDay = new HashMap<>();
+
+            for (Map<String, Object> m : dailyMovements) {
+                Long pid = ((Number) m.get("pond_id")).longValue();
+                String day = Objects.toString(m.get("d_day"), "");
+                if (day.isEmpty()) continue;
+                long dead = toLongVal(m.get("dead_num"));
+                long push = toLongVal(m.get("push_num"));
+                long sale = toLongVal(m.get("sale_num"));
+                long splitOut = toLongVal(m.get("split_out_num"));
+                if (push > 0) {
+                    pondTotalPushFromDetail.merge(pid, push, Long::sum);
+                }
+                long[] arr = pondDayDelta.computeIfAbsent(pid, k -> new TreeMap<>())
+                        .computeIfAbsent(day, k -> new long[]{0L, 0L});
+                arr[0] += dead;
+                arr[1] += (push - dead - sale - splitOut);
+                if (dead > 0) {
+                    deathMetaByPondDay.put(pid + "_" + day, m);
+                }
+            }
+            for (Map<String, Object> s : splitInRows) {
+                Long pid = ((Number) s.get("pond_id")).longValue();
+                String day = Objects.toString(s.get("d_day"), "");
+                if (day.isEmpty()) continue;
+                long splitIn = toLongVal(s.get("split_in_num"));
+                long[] arr = pondDayDelta.computeIfAbsent(pid, k -> new TreeMap<>())
+                        .computeIfAbsent(day, k -> new long[]{0L, 0L});
+                arr[1] += splitIn;
+            }
+
+            // 6. 查询现有全部 -2.4 死亡记录
+            List<Map<String, Object>> existingLogs = jdbc.queryForList(
+                    "SELECT id, pond_id, log_day, day_fish_num, accumulate_fish_num, push_fish_num, curr_fish_num, " +
+                            "batch_number, pond_detail_num, fish_types, fish_spec, dept_id " +
+                            "FROM zk_fish_operation_log " +
+                            "WHERE deleted = b'0' AND log_type = '-2.4' AND pond_id IS NOT NULL AND log_day IS NOT NULL"
+            );
+            Set<String> existingPondDays = new HashSet<>();
+            for (Map<String, Object> row : existingLogs) {
+                existingPondDays.add(row.get("pond_id") + "_" + row.get("log_day"));
+            }
+
+            // 7. 若死亡日志中某池某日有死亡记录，但死亡记录表缺失该池该日行，自动补齐插入！
+            List<Object[]> toInsert = new ArrayList<>();
+            for (Map.Entry<String, Map<String, Object>> entry : deathMetaByPondDay.entrySet()) {
+                if (existingPondDays.contains(entry.getKey())) continue;
+                Map<String, Object> meta = entry.getValue();
+                Long pid = ((Number) meta.get("pond_id")).longValue();
+                String day = Objects.toString(meta.get("d_day"), "");
+                Map<String, Object> pInfo = pondInfoMap.get(pid);
+                if (pInfo == null) continue;
+
+                long dayDead = toLongVal(meta.get("dead_num"));
+                long cumDead = sumDeadUpTo(pondDayDelta.get(pid), day);
+                long pushNum = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
+                long currStock = resolveStockAtEndOfDay(pInfo, pondDayDelta.get(pid), day);
+                BigDecimal[] rates = calcRates(dayDead, cumDead, currStock);
+
+                String batchNo = firstNonBlank(
+                        Objects.toString(meta.get("dead_batch"), null),
+                        Objects.toString(pInfo.get("batch_number"), null),
+                        Objects.toString(pInfo.get("pf_batch"), null));
+                String fishTypes = firstNonBlank(
+                        Objects.toString(meta.get("dead_types"), null),
+                        Objects.toString(pInfo.get("fish_types"), null),
+                        Objects.toString(pInfo.get("pf_fish_types"), null));
+                String fishSpec = firstNonBlank(
+                        Objects.toString(meta.get("dead_spec"), null),
+                        Objects.toString(pInfo.get("fish_spec"), null),
+                        "0");
+                fishSpec = fishSpec.replace("g/尾", "");
+
+                toInsert.add(new Object[]{
+                        batchNo,
+                        pInfo.get("workshop_id"),
+                        pInfo.get("pond_system_id"),
+                        pInfo.get("pond_num"),
+                        pid,
+                        pInfo.get("pond_detail_num"),
+                        pInfo.get("workshop_name"),
+                        pInfo.get("pond_system_name"),
+                        pInfo.get("pond_name"),
+                        day,
+                        meta.get("dead_product_no"),
+                        fishTypes,
+                        fishSpec,
+                        dayDead,
+                        cumDead,
+                        pushNum,
+                        currStock,
+                        rates[0],
+                        rates[1],
+                        rates[2],
+                        "-2.4",
+                        pInfo.get("user_id"),
+                        pInfo.get("dept_id"),
+                        pInfo.get("tenant_id") != null ? pInfo.get("tenant_id") : 1L
+                });
+            }
+
+            if (!toInsert.isEmpty()) {
+                jdbc.batchUpdate(
+                        "INSERT INTO zk_fish_operation_log (" +
+                                "batch_number, workshop_id, pond_system_id, pond_num, pond_id, pond_detail_num, " +
+                                "workshop_name, pond_system_name, pond_name, log_day, product_no, fish_types, fish_spec, " +
+                                "day_fish_num, accumulate_fish_num, push_fish_num, curr_fish_num, " +
+                                "day_rate, accumulate_rate, survival_rate, log_type, user_id, dept_id, tenant_id, creator, updater" +
+                                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, '1', '1')",
+                        toInsert
+                );
+                log.info("【死亡记录对账】补齐缺失的按日死亡记录 {} 条", toInsert.size());
+            }
+
+            // 8. 校验并修正现有全部 -2.4 行的当日死亡量、截至当日累计死亡量、投放数量、当日存量、批次与部门信息
+            List<Object[]> toUpdate = new ArrayList<>();
+            for (Map<String, Object> row : existingLogs) {
+                Long id = ((Number) row.get("id")).longValue();
+                Long pid = ((Number) row.get("pond_id")).longValue();
+                String day = Objects.toString(row.get("log_day"), "");
+                Map<String, Object> pInfo = pondInfoMap.get(pid);
+                if (pInfo == null) continue;
+
+                TreeMap<String, long[]> tm = pondDayDelta.get(pid);
+                long expectedDayDead = (tm != null && tm.containsKey(day)) ? tm.get(day)[0] : 0L;
+                long expectedCumDead = sumDeadUpTo(tm, day);
+                long expectedPush = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
+                long expectedCurr = resolveStockAtEndOfDay(pInfo, tm, day);
+
+                String curBatch = Objects.toString(row.get("batch_number"), null);
+                String expectedBatch = firstNonBlank(
+                        curBatch,
+                        Objects.toString(pInfo.get("batch_number"), null),
+                        Objects.toString(pInfo.get("pf_batch"), null));
+                String curDetailNum = Objects.toString(row.get("pond_detail_num"), null);
+                String expectedDetailNum = firstNonBlank(curDetailNum, Objects.toString(pInfo.get("pond_detail_num"), null));
+                String curFishTypes = Objects.toString(row.get("fish_types"), null);
+                String expectedFishTypes = firstNonBlank(
+                        curFishTypes,
+                        Objects.toString(pInfo.get("fish_types"), null),
+                        Objects.toString(pInfo.get("pf_fish_types"), null));
+                Object curDeptId = row.get("dept_id");
+                Object expectedDeptId = curDeptId != null ? curDeptId : pInfo.get("dept_id");
+
+                boolean changed = toLongVal(row.get("day_fish_num")) != expectedDayDead
+                        || toLongVal(row.get("accumulate_fish_num")) != expectedCumDead
+                        || toLongVal(row.get("push_fish_num")) != expectedPush
+                        || toLongVal(row.get("curr_fish_num")) != expectedCurr
+                        || !Objects.equals(curBatch, expectedBatch)
+                        || !Objects.equals(curDetailNum, expectedDetailNum)
+                        || !Objects.equals(curFishTypes, expectedFishTypes)
+                        || !Objects.equals(curDeptId, expectedDeptId);
+
+                if (changed) {
+                    BigDecimal[] rates = calcRates(expectedDayDead, expectedCumDead, expectedCurr);
+                    toUpdate.add(new Object[]{
+                            expectedDayDead,
+                            expectedCumDead,
+                            expectedPush,
+                            expectedCurr,
+                            rates[0],
+                            rates[1],
+                            rates[2],
+                            expectedBatch,
+                            expectedDetailNum,
+                            expectedFishTypes,
+                            expectedDeptId,
+                            id
+                    });
+                }
+            }
+
+            if (!toUpdate.isEmpty()) {
+                jdbc.batchUpdate(
+                        "UPDATE zk_fish_operation_log " +
+                                "SET day_fish_num = ?, accumulate_fish_num = ?, push_fish_num = ?, curr_fish_num = ?, " +
+                                "    day_rate = ?, accumulate_rate = ?, survival_rate = ?, " +
+                                "    batch_number = ?, pond_detail_num = ?, fish_types = ?, dept_id = ? " +
+                                "WHERE id = ?",
+                        toUpdate
+                );
+                log.info("【死亡记录对账】自动校准历史不一致死亡记录 {} 条", toUpdate.size());
+            }
+        } catch (Exception e) {
+            log.warn("【死亡记录对账】执行异常: {}", e.getMessage(), e);
+        }
+    }
+
+    private static long toLongVal(Object v) {
+        if (v instanceof Number) return ((Number) v).longValue();
+        try {
+            return v == null ? 0L : Long.parseLong(v.toString().trim());
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static long sumDeadUpTo(TreeMap<String, long[]> tm, String day) {
+        if (tm == null || day == null) return 0L;
+        long sum = 0L;
+        for (Map.Entry<String, long[]> e : tm.headMap(day, true).entrySet()) {
+            sum += e.getValue()[0];
+        }
+        return sum;
+    }
+
+    private static long resolvePushNum(Map<String, Object> pInfo, Long detailPushSum) {
+        long pfPush = toLongVal(pInfo.get("pf_push_num"));
+        long dPush = detailPushSum != null ? detailPushSum : 0L;
+        return pfPush > 0 ? pfPush : dPush;
+    }
+
+    private static long resolveStockAtEndOfDay(Map<String, Object> pInfo, TreeMap<String, long[]> tm, String day) {
+        long currentStock = toLongVal(pInfo.get("curr_pond_fish_num"));
+        if (tm == null || day == null) return Math.max(0L, currentStock);
+        long netAfter = 0L;
+        for (Map.Entry<String, long[]> e : tm.tailMap(day, false).entrySet()) {
+            netAfter += e.getValue()[1];
+        }
+        // 若当前池已清塘为 0，则仅当该日之后确实发生过卖出/分出/死亡时回推历史存量；否则保持 0
+        if (currentStock <= 0 && netAfter == 0L) {
+            return 0L;
+        }
+        return Math.max(0L, currentStock - netAfter);
+    }
+
+    private static BigDecimal[] calcRates(long dayDead, long cumDead, long currStock) {
+        BigDecimal dayDenom = new BigDecimal(dayDead + currStock);
+        BigDecimal cumDenom = new BigDecimal(cumDead + currStock);
+        BigDecimal dayRate = dayDenom.compareTo(BigDecimal.ZERO) > 0
+                ? EasyBigDecimalUtil.divide(new BigDecimal(dayDead), dayDenom)
+                : BigDecimal.ZERO;
+        BigDecimal accRate = cumDenom.compareTo(BigDecimal.ZERO) > 0
+                ? EasyBigDecimalUtil.divide(new BigDecimal(cumDead), cumDenom)
+                : BigDecimal.ZERO;
+        BigDecimal survRate = EasyBigDecimalUtil.subtract(BigDecimal.ONE, accRate);
+        return new BigDecimal[]{dayRate, accRate, survRate};
+    }
+
+    private static String firstNonBlank(String... vals) {
+        if (vals == null) return null;
+        for (String v : vals) {
+            if (v != null && !v.trim().isEmpty() && !"null".equalsIgnoreCase(v.trim())) {
+                return v.trim();
+            }
+        }
+        return null;
     }
 
 }

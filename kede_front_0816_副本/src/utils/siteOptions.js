@@ -911,6 +911,13 @@ export function notifySharedSiteOptionsChanged() {
 
 export const SITE_OPTIONS_CHANGED_EVENT = 'kede:site-options-changed'
 
+// 任意生产记录（投放/死亡/投喂/存塘/数据修正）变更时自动清空鱼池内存缓存，防止后续弹窗读到陈旧存塘鱼数
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('kede:production-record-changed', () => {
+    clearSharedSiteOptionsCache()
+  })
+}
+
 /** 按车间筛选系统选项（返回 label 列表，兼容旧调用） */
 export function filterSystemOptions(allOptions, workshopValue) {
   const opts = allOptions && allOptions.systemOptions ? allOptions : buildSiteOptionsFromPonds([])

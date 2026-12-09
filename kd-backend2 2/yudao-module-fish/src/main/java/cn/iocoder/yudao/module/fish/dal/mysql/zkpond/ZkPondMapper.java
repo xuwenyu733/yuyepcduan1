@@ -137,13 +137,13 @@ public interface ZkPondMapper extends BaseMapperX<ZkPondDO> {
                     "                     SUM(zsl.`feed_count`) AS accumulateFeedCount, SUM(zsl.curr_feed_count) AS currFeedCount, \n" +
                     "                     SUM(zbc.`curr_cost`) AS currCost, SUM(zbc.`biology_cost`) AS biologyCost \n" +
                     "                     FROM zk_pond zp \n" +
-                    "                    LEFT JOIN zk_specs_log zsl ON zsl.`pond_id` = zp.`id` \n" +
-                    "                    LEFT JOIN zk_biology_capital zbc ON zbc.`pond_id` = zp.`id` \n" +
-                    "                    LEFT JOIN zk_fish_operation_log zfol ON zfol.`pond_id` = zp.`id` AND zfol.`log_day`='${logDay}' \n" +
-                    "                    LEFT JOIN zk_pond_fish zpf ON zpf.`pond_id` = zp.`id` \n" +
-                    "                    WHERE zfol.`id` IS NULL \n" +
+                    "                    LEFT JOIN zk_specs_log zsl ON zsl.`pond_id` = zp.`id` AND zsl.`deleted` = 0 \n" +
+                    "                    LEFT JOIN zk_biology_capital zbc ON zbc.`pond_id` = zp.`id` AND zbc.`deleted` = 0 \n" +
+                    "                    LEFT JOIN zk_fish_operation_log zfol ON zfol.`pond_id` = zp.`id` AND zfol.`log_day`=#{logDay} AND zfol.`log_type`='-2.4' AND zfol.`deleted` = 0 \n" +
+                    "                    LEFT JOIN zk_pond_fish zpf ON zpf.`pond_id` = zp.`id` AND zpf.`deleted` = 0 \n" +
+                    "                    WHERE zp.`deleted` = 0 AND zfol.`id` IS NULL \n" +
                     "                    GROUP BY zp.`id` \n" +
-                    ") t1 ON t1.tid = zkp.id"
+                    ") t1 ON t1.tid = zkp.id WHERE zkp.`deleted` = 0"
     })
     List<ZkPondDO> getPondListByEmptyOperationLog(@Param("logDay") String logDay);
 }

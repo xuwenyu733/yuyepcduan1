@@ -5,7 +5,7 @@
     <el-form :model="queryParams" ref="queryForm" size="small" :inline="true" v-show="showSearch" label-width="100px">
       <el-form-item label="修正人" prop="userId">
         <el-select style="width:100%;" v-model="queryParams.userId" placeholder="请选择修正人" filterable clearable>
-          <el-option v-for="(item, index) in userList1" :key="item.id+'__'+index" :label="item.nickname"
+          <el-option v-for="item in userList1" :key="item.id" :label="item.nickname"
             :value="item.id"></el-option>
         </el-select>
       </el-form-item>
@@ -99,42 +99,45 @@
               :label="dict.label" :value="dict.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="投放记录" prop="workshopId" v-if="form.reviseType == 1">
-          <el-select style="width:100%;" v-model="form.pondId" placeholder="请选择投放记录" filterable clearable  @change="update_push">
-            <el-option v-for="(item, index) in realList_push" :key="item.id+'__'+index" :label="`${item.pondDetailNum}(于${parseTime(item.createTime)}投放${item.fishNum}条,规格:${item.fishSpec})`"
+        <el-form-item label="投放记录" prop="busId" v-if="form.reviseType == 1">
+          <el-select style="width:100%;" v-model="form.busId" placeholder="请选择投放记录" filterable clearable @change="update_push">
+            <el-option v-for="(item, index) in realList_push" :key="item.id+'__'+index" :label="`${item.pondDetailNum || item.pondName}(于${parseTime(item.createTime)}投放${item.fishNum}条,规格:${item.fishSpec || '-'})`"
               :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="死亡记录" prop="workshopId" v-if="form.reviseType == 2">
-          <el-select style="width:100%;" v-model="form.pondId" placeholder="请选择死亡记录" filterable clearable  @change="update_dead">
-            <el-option v-for="(item, index) in realList_dead" :key="item.id+'__'+index" :label="`${item.pondDetailNum}(于${parseTime(item.createTime)}死亡${item.fishNum}条,规格:${item.fishSpec})`"
+        <el-form-item label="死亡记录" prop="busId" v-if="form.reviseType == 2">
+          <el-select style="width:100%;" v-model="form.busId" placeholder="请选择死亡记录" filterable clearable @change="update_dead">
+            <el-option v-for="(item, index) in realList_dead" :key="item.id+'__'+index" :label="`${item.pondDetailNum || item.pondName}(于${parseTime(item.createTime)}死亡${item.fishNum}条,规格:${item.fishSpec || '-'})`"
               :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="分池记录" prop="workshopId" v-if="form.reviseType == 3">
-          <el-select style="width:100%;" v-model="form.pondId" placeholder="请选择分池记录" filterable clearable  @change="update_split">
-            <el-option v-for="(item, index) in realList_split" :key="item.id+'__'+index" :label="`${item.pondDetailNum}->${item.targetPondDetailNum}(于${parseTime(item.createTime)}分池${item.fishNum}条,规格:${item.fishSpec})`"
+        <el-form-item label="分池记录" prop="busId" v-if="form.reviseType == 3">
+          <el-select style="width:100%;" v-model="form.busId" placeholder="请选择分池记录" filterable clearable @change="update_split">
+            <el-option v-for="(item, index) in realList_split" :key="item.id+'__'+index" :label="`${item.pondDetailNum || item.pondName}->${item.targetPondDetailNum || item.targetPondName}(于${parseTime(item.createTime)}分池${item.fishNum}条,规格:${item.fishSpec || '-'})`"
               :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="投喂记录" prop="workshopId" v-if="form.reviseType == 4">
-          <el-select style="width:100%;" v-model="form.pondId" placeholder="请选择投喂记录" filterable clearable  @change="update_feed">
-            <el-option v-for="(item, index) in realList_feed" :key="item.id+'__'+index" :label="`${item.pondDetailNum}(于${parseTime(item.createTime)}投喂${item.fishNum}条,规格:${item.fishSpec})`"
+        <el-form-item label="投喂记录" prop="busId" v-if="form.reviseType == 4">
+          <el-select style="width:100%;" v-model="form.busId" placeholder="请选择投喂记录" filterable clearable @change="update_feed">
+            <el-option v-for="(item, index) in realList_feed" :key="item.id+'__'+index" :label="`${item.pondDetailNum || item.pondName}(于${parseTime(item.feedTime || item.createTime)}投喂${item.feedCount}Kg${item.feedName ? ',' + item.feedName : ''})`"
               :value="item.id"></el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="存塘记录" prop="workshopId" v-if="form.reviseType == 5">
-          <el-select style="width:100%;" v-model="form.pondId" placeholder="请选择存塘记录" filterable clearable  @change="update_pond">
-            <el-option v-for="(item, index) in realList_pond" :key="item.id+'__'+index" :label="`${item.pondDetailNum}(${item.pondName}:${item.pondScale}m³:${item.fishNum}条)`"
+        <el-form-item label="存塘记录" prop="busId" v-if="form.reviseType == 5">
+          <el-select style="width:100%;" v-model="form.busId" placeholder="请选择存塘记录" filterable clearable @change="update_pond">
+            <el-option v-for="(item, index) in realList_pond" :key="item.id+'__'+index" :label="`${item.pondDetailNum || item.pondName}(${item.pondName}:${item.pondScale || '-'}m³:${item.fishNum}条)`"
               :value="item.id"></el-option>
           </el-select>
         </el-form-item>
 
         <el-form-item label="原数据" prop="originData">
-          <el-input v-model="form.originData" placeholder="请输入原数据" />
+          <el-input v-model="form.originData" placeholder="请输入原数据" @input="onOriginOrDiffInput" />
+        </el-form-item>
+        <el-form-item label="修正后数据">
+          <el-input v-model="targetDataInput" placeholder="输入修正后的真实数据，自动计算差值" @input="onTargetDataInput" />
         </el-form-item>
         <el-form-item label="差值" prop="differenceData">
-          <el-input v-model="form.differenceData" placeholder="请输入差值" />
+          <el-input v-model="form.differenceData" placeholder="请输入差值（新值 - 原值）" @input="onOriginOrDiffInput" />
         </el-form-item>
         <el-form-item label="变化比例" prop="changeRatio">
           <el-input v-model="form.changeRatio" placeholder="请输入变化比例" />
@@ -174,7 +177,7 @@ import { createZkDataRevise, updateZkDataRevise, deleteZkDataRevise, getZkDataRe
 import FileBusUpload from "@/components/FileUpload";
 import { getUUID } from "@/utils";
 import { DICT_TYPE, getDictDataLabel } from "@/utils/dict";
-import { KE_DE_ROLES } from "@/utils/constants";
+import { KE_DE_ROLES, UserInfoKey } from "@/utils/constants";
 import { listSimpleUsersByRole } from "@/api/system/user";
 import {getTaskListByProcessInstanceId} from "@/api/bpm/task";
 import { createZkPond, updateZkPond, deleteZkPond, getZkPond, getZkPondPage, exportZkPondExcel } from "@/api/fish/zkPond";
@@ -212,6 +215,8 @@ export default {
       realList_split: [], // 分池真实数据list
       realList_feed: [], // 投喂真实数据list
       realList_pond: [], // 存塘真实数据list
+      userInfo: {},
+      targetDataInput: '',
       // 是否显示弹出层
       open: false,
       // 查询参数
@@ -267,45 +272,75 @@ export default {
     };
   },
   created() {
+    try {
+      this.userInfo = JSON.parse(localStorage.getItem(UserInfoKey) || '{}') || {};
+    } catch (e) {
+      this.userInfo = {};
+    }
     this.getList();
     this.getUserList();
-    this.getPondList();
+    this.getPondList(false);
   },
   watch: {
     'form.differenceData': {
-      handler(newV, oldV) {
-        console.log("===>newV:{},oldV:{}",newV, oldV)  // salesIntensity
-        if (newV) {
-          this.form.changeRatio = this.my_common.computer(newV, this.form.originData, 3, 2);
-          // this.form.procurementCost = newV*this.form.catalogPrice;
-          // this.form.salesPrice = this.my_common.computer(newV, this.form.catalogPrice, 2, 2);
+      handler(newV) {
+        if (newV !== undefined && newV !== null && newV !== '') {
+          const originNum = Number(this.form.originData)
+          const diffNum = Number(newV)
+          if (Number.isFinite(originNum) && Number.isFinite(diffNum)) {
+            this.form.changeRatio = originNum === 0 ? 0 : this.my_common.computer(diffNum, originNum, 3, 2)
+            this.targetDataInput = String(Number((originNum + diffNum).toFixed(4)))
+          }
         }
       }
     },
   },
   methods: {
+    onTargetDataInput(val) {
+      if (val === undefined || val === null || String(val).trim() === '') return
+      const targetNum = Number(val)
+      const originNum = Number(this.form.originData || 0)
+      if (!Number.isFinite(targetNum) || !Number.isFinite(originNum)) return
+      const diff = Number((targetNum - originNum).toFixed(4))
+      this.$set(this.form, 'differenceData', String(diff))
+      this.$set(this.form, 'changeRatio', originNum === 0 ? '0' : String(this.my_common.computer(diff, originNum, 3, 2)))
+    },
+    onOriginOrDiffInput() {
+      const originNum = Number(this.form.originData)
+      const diffNum = Number(this.form.differenceData)
+      if (Number.isFinite(originNum) && Number.isFinite(diffNum)) {
+        this.targetDataInput = String(Number((originNum + diffNum).toFixed(4)))
+        this.$set(this.form, 'changeRatio', originNum === 0 ? '0' : String(this.my_common.computer(diffNum, originNum, 3, 2)))
+      }
+    },
     // 操作类型(1:投放;2:死亡;3:分池;4:投喂;5:存塘;)
-    update_reviseType(reviseType) {
-      // console.log(`=========>a:${reviseType}`);
+    update_reviseType(reviseType, keepBusId) {
+      if (!keepBusId) {
+        this.form.busId = undefined
+        this.form.originData = undefined
+        this.form.differenceData = undefined
+        this.form.changeRatio = undefined
+        this.targetDataInput = ''
+      }
       let queryParams = {
         pageNo: 1,
         pageSize: 500,
-        addType: "1", // 投放类型(-2:死亡;-1:卖出;1:投放;-3:分池;)
+        addType: "1",
       };
-      if(reviseType == 1) { // 投放
+      if(reviseType == 1) {
         queryParams.addType = "1";
         this.getFishDetailList(reviseType, queryParams);
-      } else if(reviseType == 2) { // 死亡
+      } else if(reviseType == 2) {
         queryParams.addType = "-2";
         this.getFishDetailList(reviseType, queryParams);
-      } else if(reviseType == 3) { // 分池
+      } else if(reviseType == 3) {
         queryParams.addType = "-3";
         this.getFishDetailList(reviseType, queryParams);
-      } else if(reviseType == 4) { // 投喂
+      } else if(reviseType == 4) {
         queryParams.addType = undefined;
         this.getFeedList(queryParams);
-      } else if(reviseType == 5) { // 存塘
-        // 开始的时候就已经获取
+      } else if(reviseType == 5) {
+        this.getPondList(true);
       }
     },
     handleDetail(row) {
@@ -402,11 +437,16 @@ export default {
       this.form.pondNum = item.pondNum;
       this.form.pondScale = item.pondScale;
       this.form.fishNum = item.fishNum;
-      this.form.pondId = item.id;
+      this.form.pondId = item.pondId != null ? item.pondId : item.id;
       this.form.pondDetailNum = item.pondDetailNum;
       this.form.pondSystemName = item.pondSystemName;
-      this.form.userName = item.userName;
-      this.form.userId = item.userId;
+      this.form.pondSystemId = item.pondSystemId;
+      this.form.deptId = item.deptId != null ? item.deptId : (this.userInfo && this.userInfo.deptId);
+      const loginUid = (this.userInfo && this.userInfo.userId) || (this.$store && this.$store.getters && this.$store.getters.userId);
+      if (loginUid != null) {
+        this.form.userId = loginUid;
+      }
+      this.onOriginOrDiffInput();
     },
     getFeedList(queryParams) {
       // 执行查询
@@ -505,9 +545,9 @@ export default {
       this.form.userId = item.userId;
       console.log("===========>"+JSON.stringify(this.form));
     },
-    getPondList() {
+    getPondList(force) {
       this.pondList = []
-      loadDeptScopedPondList().then(list => {
+      loadDeptScopedPondList({ force: !!force }).then(list => {
         const rows = Array.isArray(list) ? list.slice() : []
         this.realList_pond = rows
         this.pondList = rows.slice()
@@ -530,16 +570,22 @@ export default {
     /** 新增按钮操作 */
     handleAdd() {
       this.reset();
+      this.targetDataInput = '';
       this.open = true;
       this.title = "添加数据修正记录";
       this.form.fid = getUUID().replaceAll('-', '');
+      this.getPondList(true);
     },
     /** 修正按钮操作 */
     handleUpdate(row) {
       this.reset();
       const id = row.id;
       getZkDataRevise(id).then(response => {
-        this.form = response.data;
+        this.form = response.data || {};
+        if (this.form.reviseType) {
+          this.update_reviseType(this.form.reviseType, true);
+        }
+        this.onOriginOrDiffInput();
         this.open = true;
         this.title = "修正数据修正记录";
         if (!this.form.fid) {
@@ -553,23 +599,35 @@ export default {
         if (!valid) {
           return;
         }
+        if (!this.form.busId && this.form.pondId && String(this.form.reviseType) === '5') {
+          this.form.busId = this.form.pondId;
+        }
+        if (!this.form.busId) {
+          this.$modal.msgWarning("请先选择需要修正的目标记录！");
+          return;
+        }
+        if (!this.form.reason || !String(this.form.reason).trim()) {
+          this.form.reason = '人工数据修正';
+        }
         this.form.taskParam = this.taskParam;
-        // console.log(`============>`, this.form.createTimeStr);
-        // return;
         // 修正的提交
         if (this.form.id != null) {
-          updateZkDataRevise(this.form).then(response => {
+          updateZkDataRevise(this.form).then(() => {
             this.$modal.msgSuccess("修正成功");
             this.open = false;
             this.getList();
+            this.getPondList(true);
+            notifyProductionRecordChanged({ type: 'revise', pondId: this.form.pondId, source: 'zkDataRevise-update' });
           });
           return;
         }
         // 添加的提交
-        createZkDataRevise(this.form).then(response => {
+        createZkDataRevise(this.form).then(() => {
           this.$modal.msgSuccess("新增成功");
           this.open = false;
           this.getList();
+          this.getPondList(true);
+          notifyProductionRecordChanged({ type: 'revise', pondId: this.form.pondId, source: 'zkDataRevise-create' });
         });
       });
     },
@@ -580,6 +638,7 @@ export default {
           return deleteZkDataRevise(id);
         }).then(() => {
           this.getList();
+          notifyProductionRecordChanged({ type: 'revise', pondId: row && row.pondId, source: 'zkDataRevise-delete' });
           this.$modal.msgSuccess("删除成功");
         }).catch(() => {});
     },
@@ -600,10 +659,12 @@ export default {
     getUserList() {
       this.userList1 = []
       listSimpleUsersByRole(KE_DE_ROLES).then(response => {
-        this.userList1.push(...response.data)
-        // this.userList1.forEach(obj => {
-        //   console.log("===========>"+JSON.stringify(obj));
-        // })
+        const seen = new Set()
+        ;(response.data || []).forEach(obj => {
+          if (!obj || obj.id == null || seen.has(String(obj.id))) return
+          seen.add(String(obj.id))
+          this.userList1.push(obj)
+        })
       })
     },
   }

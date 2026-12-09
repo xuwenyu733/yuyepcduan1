@@ -595,12 +595,20 @@ public class AdminUserServiceImpl implements AdminUserService {
 //                .eqIfPresent(AdminUserDO::getStatus, CommonStatusEnum.ENABLE.getStatus())
 //                .inIfPresent(AdminUserDO::getId, userIds));
         QueryWrapper<AdminUserDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.in("sr.id", roleIds);
+        queryWrapper.in("sr.id", roleIds)
+                .eq("su.deleted", 0)
+                .eq("su.status", CommonStatusEnum.ENABLE.getStatus());
         List<AdminUserDO> userList = userMapper.getUserListByRoleIds(queryWrapper);
         if (CollUtil.isEmpty(userList)) {
             return Collections.emptyList();
         }
-        return userList;
+        Map<Long, AdminUserDO> uniqueUsers = new LinkedHashMap<>();
+        for (AdminUserDO user : userList) {
+            if (user != null && user.getId() != null) {
+                uniqueUsers.putIfAbsent(user.getId(), user);
+            }
+        }
+        return new ArrayList<>(uniqueUsers.values());
     }
 
     @Override

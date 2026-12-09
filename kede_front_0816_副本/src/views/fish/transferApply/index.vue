@@ -227,9 +227,23 @@ export default {
     }
   },
   created() {
+    this.applyRouteQuery()
     this.getList()
   },
+  watch: {
+    '$route.query'() {
+      this.applyRouteQuery()
+      this.getList()
+    }
+  },
   methods: {
+    applyRouteQuery() {
+      const q = (this.$route && this.$route.query) || {}
+      if (q.status !== undefined && q.status !== '') {
+        const n = Number(q.status)
+        if (!Number.isNaN(n)) this.queryParams.status = n
+      }
+    },
     currentUserInfo() {
       try {
         return JSON.parse(localStorage.getItem(UserInfoKey) || '{}') || {}

@@ -1260,10 +1260,14 @@ export default {
       this.userList1 = []
       let promise = new Promise((resolve, reject) => {
         listSimpleUsersByRole(KE_DE_ROLES).then(response => {
-          this.userList1.push(...(response.data || []))
-          this.userList1.forEach(obj => {
-            let tempStr = `${obj.deptName}-${obj.nickname}`;
-            obj.nickname = tempStr;
+          const seen = new Set()
+          ;(response.data || []).forEach(obj => {
+            if (!obj || obj.id == null || seen.has(String(obj.id))) return
+            seen.add(String(obj.id))
+            this.userList1.push({
+              ...obj,
+              nickname: obj.deptName ? `${obj.deptName}-${obj.nickname}` : obj.nickname
+            })
           })
           if(this.userInfo && this.userInfo.userId) this.updateUserId(this.userInfo.userId);
           resolve(this.userList1);
@@ -1350,11 +1354,11 @@ export default {
       }
       this.scheduleCalcDifferenceBefore()
     },
-    getPondList() {
+    getPondList(force) {
       this.pondList = []
       this.pondList3 = [];
       let promise = new Promise((resolve, reject) => {
-        loadDeptScopedPondList().then(list => {
+        loadDeptScopedPondList({ force: !!force }).then(list => {
           const rows = Array.isArray(list) ? list.slice() : []
           this.pondList = rows
           this.pondList3 = rows.slice().sort((a, b) => (Number(b.fishNum) || 0) - (Number(a.fishNum) || 0))
@@ -1785,6 +1789,7 @@ export default {
               this.operationLoading = false;
             }, 1000);
             this.getList();
+            notifyProductionRecordChanged({ type: 'feeding', pondId: payload.pondId, source: 'zkFeedingLog-update' });
           }).catch(() => { this.operationLoading = false });
           return;
         }
@@ -1808,6 +1813,7 @@ export default {
           return deleteZkFeedingLog(id);
         }).then(() => {
           this.getList();
+          notifyProductionRecordChanged({ type: 'feeding', pondId: row && row.pondId, source: 'zkFeedingLog-delete' });
           this.$modal.msgSuccess("删除成功");
         }).catch(() => {});
     },

@@ -24,9 +24,6 @@
             </div>
           </el-tooltip>
 
-          <!-- 站内信 -->
-          <notify-message class="right-menu-item hover-effect" />
-
           <!-- 设置按钮 -->
           <el-tooltip content="设置" effect="dark" placement="bottom">
             <div class="right-menu-item hover-effect settings-btn" @click="setting = true">
@@ -43,6 +40,9 @@
             <size-select id="size-select" class="right-menu-item hover-effect" />
           </el-tooltip>
         </template>
+
+        <!-- 站内信 / 通知中心（窄屏与桌面端常驻可见） -->
+        <notify-message class="right-menu-item hover-effect" />
 
         <el-dropdown class="avatar-container right-menu-item hover-effect" trigger="click" popper-class="user-dropdown-popper">
           <div class="avatar-wrapper">

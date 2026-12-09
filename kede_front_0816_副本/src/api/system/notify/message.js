@@ -52,3 +52,48 @@ export function getUnreadNotifyMessageCount() {
     silent: true
   })
 }
+
+// 统一通知中心：聚合未读列表（站内信 + 上级下发巡检/投喂任务 + 待审批事项 + 各项报警）
+export function getAggregatedUnreadNotifyList(size = 50) {
+  return request({
+    url: '/fish/notify-center/unread-list',
+    method: 'get',
+    params: { size },
+    silent: true
+  })
+}
+
+// 统一通知中心：聚合未读数量
+export function getAggregatedUnreadNotifyCount() {
+  return request({
+    url: '/fish/notify-center/unread-count',
+    method: 'get',
+    silent: true
+  })
+}
+
+// 统一通知中心：我的通知分页
+export function getAggregatedMyNotifyPage(query) {
+  return request({
+    url: '/fish/notify-center/my-page',
+    method: 'get',
+    params: query
+  })
+}
+
+// 统一通知中心：标记单条或多条通知已读（兼容 notifyKeys 与站内信 ids）
+export function markNotifyCenterRead(payload = {}) {
+  return request({
+    url: '/fish/notify-center/mark-read',
+    method: 'put',
+    data: payload
+  })
+}
+
+// 统一通知中心：全部标记已读
+export function markAllNotifyCenterRead() {
+  return request({
+    url: '/fish/notify-center/mark-all-read',
+    method: 'put'
+  })
+}

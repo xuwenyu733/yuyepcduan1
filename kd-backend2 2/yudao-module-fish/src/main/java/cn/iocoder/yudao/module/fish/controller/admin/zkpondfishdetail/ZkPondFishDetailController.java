@@ -113,6 +113,56 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     @PostMapping("/create")
     @Operation(summary = "创建鱼苗操作明细zk_pond_fish_detail")
     public CommonResult<Long> createZkPondFishDetail(@Valid @RequestBody ZkPondFishDetailCreateReqVO createReqVO) {
+        // 0. 以数据库实时存塘数据为准补齐池信息与历史鱼数，避免前端缓存陈旧导致鱼数异常
+        if (createReqVO.getPondId() != null) {
+            try {
+                ZkPondDO currentPond = zkPondService.getZkPond(createReqVO.getPondId());
+                if (currentPond != null) {
+                    if (StringUtils.isBlank(createReqVO.getPondDetailNum())) {
+                        createReqVO.setPondDetailNum(currentPond.getPondDetailNum());
+                    }
+                    if (StringUtils.isBlank(createReqVO.getPondName())) {
+                        createReqVO.setPondName(currentPond.getPondName());
+                    }
+                    if (StringUtils.isBlank(createReqVO.getPondNum())) {
+                        createReqVO.setPondNum(currentPond.getPondNum());
+                    }
+                    if (StringUtils.isBlank(createReqVO.getPondSystemName())) {
+                        createReqVO.setPondSystemName(currentPond.getPondSystemName());
+                    }
+                    if (createReqVO.getWorkshopId() == null) {
+                        createReqVO.setWorkshopId(currentPond.getWorkshopId());
+                    }
+                    if (StringUtils.isBlank(createReqVO.getWorkshopName())) {
+                        createReqVO.setWorkshopName(currentPond.getWorkshopName());
+                    }
+                    if (StringUtils.isBlank(createReqVO.getBatchNumber()) && StringUtils.isNotBlank(currentPond.getBatchNumber())) {
+                        String firstBatch = currentPond.getBatchNumber().split("[,，]")[0].trim();
+                        if (StringUtils.isNotBlank(firstBatch)) {
+                            createReqVO.setBatchNumber(firstBatch);
+                        }
+                    }
+                    if (createReqVO.getDeptId() == null) {
+                        createReqVO.setDeptId(currentPond.getDeptId());
+                    }
+                    ZkPondFishDO currentPondFish = zkPondFishService.getByPondId(createReqVO.getPondId());
+                    long authHistory = currentPond.getFishNum() != null
+                            ? currentPond.getFishNum()
+                            : (currentPondFish != null && currentPondFish.getFishNum() != null ? currentPondFish.getFishNum() : 0L);
+                    long opFishNum = createReqVO.getFishNum() != null ? createReqVO.getFishNum() : 0L;
+                    createReqVO.setHistoryFishNum((int) authHistory);
+                    if (StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), createReqVO.getAddType())) {
+                        createReqVO.setCurrFishNum((int) (authHistory + opFishNum));
+                    } else if (StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), createReqVO.getAddType())
+                            || StringUtils.equals(PondFishDetailAddTypeEnum.SALE.getAddType(), createReqVO.getAddType())
+                            || StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), createReqVO.getAddType())) {
+                        createReqVO.setCurrFishNum((int) Math.max(0L, authHistory - opFishNum));
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[createZkPondFishDetail] backfill pond info failed for pondId={}: {}", createReqVO.getPondId(), e.getMessage());
+            }
+        }
         // 1. 添加数据
         ZkPondFishDetailDO zkPondFishDetail = zkPondFishDetailService.createZkPondFishDetail(createReqVO);
         CommonUtil.copyPropertiesIgnoreNull(createReqVO, zkPondFishDetail);
@@ -221,10 +271,50 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     public CommonResult<Boolean> updateZkPondFishDetail(@Valid @RequestBody ZkPondFishDetailUpdateReqVO updateReqVO) {
         // 0. 获取原值
         ZkPondFishDetailDO origin = zkPondFishDetailService.getById(updateReqVO.getId());
+        if (origin == null) {
+            return success(false);
+        }
+        if (updateReqVO.getPondId() == null) updateReqVO.setPondId(origin.getPondId());
+        if (StringUtils.isBlank(updateReqVO.getAddType())) updateReqVO.setAddType(origin.getAddType());
+        if (StringUtils.isBlank(updateReqVO.getPondDetailNum())) updateReqVO.setPondDetailNum(origin.getPondDetailNum());
+        if (StringUtils.isBlank(updateReqVO.getPondName())) updateReqVO.setPondName(origin.getPondName());
+        if (StringUtils.isBlank(updateReqVO.getPondNum())) updateReqVO.setPondNum(origin.getPondNum());
+        if (StringUtils.isBlank(updateReqVO.getPondSystemName())) updateReqVO.setPondSystemName(origin.getPondSystemName());
+        if (updateReqVO.getWorkshopId() == null) updateReqVO.setWorkshopId(origin.getWorkshopId());
+        if (StringUtils.isBlank(updateReqVO.getWorkshopName())) updateReqVO.setWorkshopName(origin.getWorkshopName());
+        if (StringUtils.isBlank(updateReqVO.getBatchNumber())) updateReqVO.setBatchNumber(origin.getBatchNumber());
+        if (updateReqVO.getDeptId() == null) updateReqVO.setDeptId(origin.getDeptId());
+
+        long oldFish = origin.getFishNum() == null ? 0L : origin.getFishNum();
+        long newFish = updateReqVO.getFishNum() == null ? oldFish : updateReqVO.getFishNum();
+        if (updateReqVO.getOriginData() == null) {
+            updateReqVO.setOriginData(oldFish);
+        }
+        if (updateReqVO.getDifferenceData() == null) {
+            updateReqVO.setDifferenceData(newFish - oldFish);
+        }
+        if (updateReqVO.getChangeRatio() == null && updateReqVO.getDifferenceData() != null) {
+            if (oldFish == 0L) {
+                updateReqVO.setChangeRatio(BigDecimal.ZERO);
+            } else {
+                updateReqVO.setChangeRatio(EasyBigDecimalUtil.divide(
+                        BigDecimal.valueOf(updateReqVO.getDifferenceData()),
+                        BigDecimal.valueOf(oldFish)));
+            }
+        }
+
         // 1. 修改 投放、分池、死亡、销售 记录，需要将 zk_pond_fish_detail.statisticsType 改为 未统计，方便 统计得到zk_fish_operation_log
-        // zkPondFishDetailService.updateZkPondFishDetail(updateReqVO);
         ZkPondFishDetailDO updateObj = BeanUtils.toBean(updateReqVO, ZkPondFishDetailDO.class);
-        Long differenceData = origin.getFishNum() - updateObj.getFishNum();
+        Long differenceData = oldFish - newFish;
+        if (origin.getHistoryFishNum() != null) {
+            if (StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), updateReqVO.getAddType())) {
+                updateObj.setCurrFishNum((int) Math.max(0L, origin.getHistoryFishNum() + newFish));
+            } else if (StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), updateReqVO.getAddType())
+                    || StringUtils.equals(PondFishDetailAddTypeEnum.SALE.getAddType(), updateReqVO.getAddType())
+                    || StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), updateReqVO.getAddType())) {
+                updateObj.setCurrFishNum((int) Math.max(0L, origin.getHistoryFishNum() - newFish));
+            }
+        }
         updateObj.setDifferenceData(differenceData).setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
         updateFishDetail(updateObj.build_addType(updateReqVO.getAddType()));
         // 2. 同步到修正记录
@@ -280,18 +370,29 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     public CommonResult<Boolean> deleteZkPondFishDetail(@RequestParam("id") Long id) {
         // 1. 删除数据
         ZkPondFishDetailDO zkPondFishDetailDO = zkPondFishDetailService.deleteZkPondFishDetail(id);
+        if (zkPondFishDetailDO == null) {
+            return success(true);
+        }
         String currAddType = zkPondFishDetailDO.getAddType();
         // 2. 同步数据到 存塘鱼苗数据统计
         ZkPondFishDO zkPondFishDO = zkPondFishService.getByPondId(zkPondFishDetailDO.getPondId());
-        zkPondFishDO.update_detailJson_forDel(zkPondFishDetailDO);
-        zkPondFishService.customUpdate(zkPondFishDO);
-        zkPondService.updateById(new ZkPondDO(zkPondFishDO.getPondId(), zkPondFishDO.getFishNum()));
+        if (zkPondFishDO != null) {
+            zkPondFishDetailDO.setAddType(currAddType);
+            zkPondFishDO.update_detailJson_forDel(zkPondFishDetailDO);
+            zkPondFishDetailDO.setAddType(currAddType);
+            zkPondFishService.customUpdate(zkPondFishDO);
+            zkPondService.updateById(new ZkPondDO(zkPondFishDO.getPondId(), zkPondFishDO.getFishNum()));
+        }
         // 3. 如果是分池，则目标塘也需要还原数据
         if(StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), currAddType)) {
             ZkPondFishDO target_zkPondFishDO = zkPondFishService.getByPondId(zkPondFishDetailDO.getTargetPondId());
-            target_zkPondFishDO.update_detailJson_forDel(zkPondFishDetailDO);
-            zkPondFishService.customUpdate(target_zkPondFishDO);
-            zkPondService.updateById(new ZkPondDO(target_zkPondFishDO.getPondId(), target_zkPondFishDO.getFishNum()));
+            if (target_zkPondFishDO != null) {
+                zkPondFishDetailDO.setAddType(currAddType);
+                target_zkPondFishDO.update_detailJson_forDel(zkPondFishDetailDO);
+                zkPondFishDetailDO.setAddType(currAddType);
+                zkPondFishService.customUpdate(target_zkPondFishDO);
+                zkPondService.updateById(new ZkPondDO(target_zkPondFishDO.getPondId(), target_zkPondFishDO.getFishNum()));
+            }
         } else if(StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), currAddType)) { // 投放需要 减少当前批次鱼苗数量
             // 1:投放; 同步鱼苗数据到 erp_purchase_in_items(通过 zk_pond_fish_detail.batch_number=erp_purchase_in_items.relation_order_no)
             outOrderProductService.update_remainingInventory(zkPondFishDetailDO.getBatchNumber(), zkPondFishDetailDO.getRemainingInventory(), -zkPondFishDetailDO.getFishNum());
@@ -303,6 +404,8 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
             } else if(StringUtils.equals(PondFishDetailAddTypeEnum.SALE.getAddType(), currAddType)) { // 销售
             }
         }
+        // 4. 实时对账死亡记录与统计日志
+        zkFishOperationLogController.genLog();
         // 同步操作日志，方便追踪问题，后续可注释
         FishSystemLogTool.gen(new FishSystemLogDO(zkPondFishDetailDO.getPondDetailNum(), LogRecordConstants.DELETE_POND_FISH_DETAIL, JSON.toJSONString(zkPondFishDetailDO), null, null, null)
                 .setRemark(zkPondFishDetailDO.selectOperationName()));
