@@ -96,3 +96,6 @@ kd-backend2 2/yudao-server/BOOT-INF/classes/application-local.yaml
 /dashboard-entry-restored.png
 /smart-entry-*.png
 /smart-query-*.png
+
+# Local runtime logs & pid files
+.local-logs/

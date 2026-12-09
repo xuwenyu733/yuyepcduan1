@@ -35,6 +35,7 @@ public interface ZkDeviceMapper extends BaseMapperX<ZkDeviceDO> {
                 .eqIfPresent(ZkDeviceDO::getDeviceMetricId, reqVO.getDeviceMetricId())
                 .eqIfPresent(ZkDeviceDO::getDeviceSn, reqVO.getDeviceSn())
                 .eqIfPresent(ZkDeviceDO::getPondSystemId, reqVO.getPondSystemId())
+                .eq(ZkDeviceDO::getDeleted, false)
                 .orderByDesc(ZkDeviceDO::getId);
         QueryUtil.applyDeptFilter(wrapper, ZkDeviceDO::getDeptId, reqVO);
         return selectPage(reqVO, wrapper);
@@ -55,6 +56,7 @@ public interface ZkDeviceMapper extends BaseMapperX<ZkDeviceDO> {
                 .eqIfPresent(ZkDeviceDO::getDeptId, reqVO.getDeptId())
                 .eqIfPresent(ZkDeviceDO::getFid, reqVO.getFid())
                 .eqIfPresent(ZkDeviceDO::getDeviceType, reqVO.getDeviceType())
+                .eq(ZkDeviceDO::getDeleted, false)
                 .orderByDesc(ZkDeviceDO::getId));
     }
 

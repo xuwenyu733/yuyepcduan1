@@ -218,7 +218,8 @@
               </div>
               <div class="card-body">
                 <div class="main-val">
-                  <p class="val">{{ formatGrowthLatest() }} <span class="unit">增重</span></p>
+                  <p class="val">{{ formatGrowthLatest() }} <span class="unit">kg</span></p>
+                  <p class="label">{{ growthLatestLabel }}</p>
                 </div>
                 <div ref="growthChart" class="mini-chart"></div>
                 <div class="grid-2 mt-1">
@@ -252,8 +253,9 @@
                   </div>
                   <div class="sub-item"><span class="label">入池体重</span><span class="val text-blue">{{ formatKg(overview.feedCoefficient && overview.feedCoefficient.initFishWeight) }}</span></div>
                   <div class="sub-item"><span class="label">累计死鱼量</span><span class="val text-red">{{ formatCount(overview.feedCoefficient && overview.feedCoefficient.sumDead) }}尾</span></div>
-                  <div class="sub-item"><span class="label">净增重</span><span class="val text-emerald">{{ formatKg(overview.feedCoefficient && overview.feedCoefficient.accumulatedWeightGain) }}</span>
+                  <div class="sub-item"><span class="label">净增重</span><span class="val text-emerald">{{ formatNetGain() }}</span>
                   </div>
+                  <div class="sub-item" v-if="feedDataNote"><span class="label">口径说明</span><span class="val text-amber" style="font-size:11px;line-height:1.3;">{{ feedDataNote }}</span></div>
                 </div>
               </div>
             </div>
@@ -932,6 +934,17 @@ export default {
       }
       return list;
     },
+    growthLatestLabel() {
+      const list = this.growthCurveData || [];
+      if (!list.length) return '暂无真实生长记录';
+      const last = list[list.length - 1];
+      const day = last.dayKey || last.month || '';
+      return day ? `最近记录增重（${day}）` : '最近记录增重';
+    },
+    feedDataNote() {
+      const fc = this.overview && this.overview.feedCoefficient;
+      return (fc && fc.dataNote) || '';
+    },
     scopedTotalWorth() {
       const list = this.scopedBiologicalAssets || [];
       if (!list.length) return Number((this.overview && this.overview.totalWorth) || 0);
@@ -1413,6 +1426,7 @@ export default {
           this.seedHealthPreviewFromOverview(data.healthList);
           this.growthCurveData = (data.growthCurve || []).map((item) => ({
             month: this.formatChartDay(item.staticDay),
+            dayKey: this.formatDateKey(item.staticDay),
             weight: Number(item.fishGainCount) || 0
           }));
           this.$nextTick(() => {
@@ -1573,20 +1587,41 @@ export default {
     formatFcr() {
       const fc = this.overview.feedCoefficient;
       if (!fc) return '-';
-      const feed = Number(fc.feedCount) || 0;
-      const gain = Number(fc.accumulatedWeightGain) || 0;
-      if (gain <= 0) return '-';
+      const feed = Number(fc.fcrFeedCount != null ? fc.fcrFeedCount : fc.feedCount) || 0;
+      const gain = Number(fc.accumulatedWeightGain);
+      if (!Number.isFinite(gain) || gain <= 0 || feed <= 0) return '-';
       return (feed / gain).toFixed(2);
+    },
+    formatNetGain() {
+      const fc = this.overview.feedCoefficient;
+      if (!fc || fc.accumulatedWeightGain == null || fc.accumulatedWeightGain === '') return '-';
+      const gain = Number(fc.accumulatedWeightGain);
+      if (!Number.isFinite(gain) || gain <= 0) return '-';
+      return gain.toFixed(2) + 'kg';
     },
     formatGrowthLatest() {
       const list = this.growthCurveData || [];
-      if (!list.length) return '-';
+      if (!list.length) return '暂无';
       return Number(list[list.length - 1].weight || 0).toFixed(2);
     },
     formatTodayGain() {
-      const list = this.growthCurveData || [];
-      if (!list.length) return '0kg';
-      return Number(list[list.length - 1].weight || 0).toFixed(2) + 'kg';
+      const today = this.formatDateKey(new Date());
+      const item = (this.growthCurveData || []).find((row) => row.dayKey === today);
+      if (!item) return '暂无';
+      return Number(item.weight || 0).toFixed(2) + 'kg';
+    },
+    formatDateKey(day) {
+      if (!day) return '';
+      if (day instanceof Date) {
+        const y = day.getFullYear();
+        const m = String(day.getMonth() + 1).padStart(2, '0');
+        const d = String(day.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+      if (Array.isArray(day) && day.length >= 3) {
+        return `${day[0]}-${String(day[1]).padStart(2, '0')}-${String(day[2]).padStart(2, '0')}`;
+      }
+      return String(day).substring(0, 10);
     },
     formatChartDay(day) {
       if (!day) return '';

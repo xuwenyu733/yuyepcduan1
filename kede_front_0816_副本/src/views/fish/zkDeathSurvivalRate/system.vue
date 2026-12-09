@@ -463,6 +463,8 @@ export default {
         avgDeadPerEvent: 0
       },
       trendStats: {},
+      /** 近 7 日死亡明细（add_type=-2），用于按车间/系统等筛选重算趋势图 */
+      deathDetailRecords: [],
       charts: {},
       filterWorkshop: '',
       filterSystem: '',
@@ -1193,7 +1195,12 @@ export default {
           }),
           healthOnly
             ? Promise.resolve(null)
-            : withTimeout(getZkPondFishDetailPage({ pageNo: 1, pageSize: 200, addType: '-2' }), 12000, null).catch(() => null)
+            // 后端 PageParam 限制 pageSize≤500；近 7 日窗口在前端按 createTime 裁剪
+            : withTimeout(getZkPondFishDetailPage({
+              pageNo: 1,
+              pageSize: 500,
+              addType: '-2'
+            }), 12000, null).catch(() => null)
         ])
 
         const feedingPonds = dedupePondsById((feedingPondsRes && feedingPondsRes.data) || [])
@@ -1222,6 +1229,7 @@ export default {
 
         if (!healthOnly) {
           const todayDeathList = (todayDeathRes && todayDeathRes.data && todayDeathRes.data.list) || []
+          this.deathDetailRecords = Array.isArray(todayDeathList) ? todayDeathList.slice() : []
           if (mortalityRes && mortalityRes.data) {
             this.topStats = mortalityRes.data.topStats || {}
             this.trendStats = mortalityRes.data.trendStats || {}
@@ -1253,6 +1261,7 @@ export default {
             this.lastUpdateTime = new Date().toLocaleTimeString('zh-CN')
           }
         } else {
+          this.deathDetailRecords = []
           this.lastUpdateTime = new Date().toLocaleTimeString('zh-CN')
         }
 
@@ -1459,6 +1468,69 @@ export default {
       const date = new Date(dateString);
       return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
     },
+    /** 当前筛选是否收窄了范围（未筛选时可用后端全站 trendStats） */
+    hasMortalitySiteFilter() {
+      return !!(this.filterWorkshop || this.filterSystem || this.filterPond
+        || this.filterSpecies || this.filterBatch || this.filterSpec)
+    },
+    /**
+     * 按筛选后的鱼池，用死亡明细重算「7天前～昨日」趋势。
+     * 与后端 getTrendStats 口径一致：不含今日；死亡率≈当日死亡/(存塘+死亡)。
+     */
+    buildFilteredTrendData() {
+      const labels = ['7天前', '6天前', '5天前', '4天前', '3天前', '2天前', '昨日']
+      const dayOffsets = [7, 6, 5, 4, 3, 2, 1] // 距今天 0 点的天数
+      const pools = this.filteredMortalityData || []
+      const pondIds = new Set(
+        pools.map((p) => (p && p.pondId != null ? String(p.pondId) : '')).filter(Boolean)
+      )
+      const stock = pools.reduce((s, p) => s + (Number(p.fishNum != null ? p.fishNum : p.fish_num) || 0), 0)
+
+      const startOfToday = new Date()
+      startOfToday.setHours(0, 0, 0, 0)
+      const todayTs = startOfToday.getTime()
+
+      const dayBuckets = dayOffsets.map(() => 0)
+      ;(this.deathDetailRecords || []).forEach((rec) => {
+        if (!rec || rec.pondId == null) return
+        if (String(rec.addType) !== '-2') return
+        if (pondIds.size && !pondIds.has(String(rec.pondId))) return
+        // 无筛选池时（全站）仍可用明细；有筛选但池集合为空则计 0
+        if (this.hasMortalitySiteFilter() && !pondIds.size) return
+        const ts = Number(rec.createTime) || 0
+        if (!ts) return
+        // 仅统计「昨日～7天前」：落在 [today-7d, today)
+        if (ts >= todayTs || ts < todayTs - 7 * 24 * 3600 * 1000) return
+        const dayIndex = Math.floor((todayTs - 1 - ts) / (24 * 3600 * 1000)) // 0=昨日 … 6=7天前
+        if (dayIndex < 0 || dayIndex > 6) return
+        // dayBuckets 按 labels 顺序：index0=7天前 → offset7 → dayIndex6
+        const bucketIdx = 6 - dayIndex
+        dayBuckets[bucketIdx] += Number(rec.fishNum) || 0
+      })
+
+      return labels.map((day, i) => {
+        const deaths = dayBuckets[i] || 0
+        const denom = stock + deaths
+        const rate = denom > 0 ? Math.round((deaths * 10000) / denom) / 100 : 0
+        return { day, deaths, rate }
+      })
+    },
+    /** 无筛选时用后端 trendStats；有筛选时用明细重算 */
+    resolveTrendData() {
+      if (this.hasMortalitySiteFilter()) {
+        return this.buildFilteredTrendData()
+      }
+      const t = this.trendStats || {}
+      return [
+        { day: '7天前', deaths: t.deathCountSevenDaysAgo || 0, rate: t.mortalityRateSevenDaysAgo || 0 },
+        { day: '6天前', deaths: t.deathCountSixDaysAgo || 0, rate: t.mortalityRateSixDaysAgo || 0 },
+        { day: '5天前', deaths: t.deathCountFiveDaysAgo || 0, rate: t.mortalityRateFiveDaysAgo || 0 },
+        { day: '4天前', deaths: t.deathCountFourDaysAgo || 0, rate: t.mortalityRateFourDaysAgo || 0 },
+        { day: '3天前', deaths: t.deathCountThreeDaysAgo || 0, rate: t.mortalityRateThreeDaysAgo || 0 },
+        { day: '2天前', deaths: t.deathCountTwoDaysAgo || 0, rate: t.mortalityRateTwoDaysAgo || 0 },
+        { day: '昨日', deaths: t.deathCountYesterday || 0, rate: t.mortalityRateYesterday || 0 }
+      ]
+    },
     initCharts() {
       if (this.$refs.mortalityLineChart) this.charts.mortalityLine = echarts.init(this.$refs.mortalityLineChart);
       if (this.$refs.mortalityBarChart) this.charts.mortalityBar = echarts.init(this.$refs.mortalityBarChart);
@@ -1475,16 +1547,8 @@ export default {
     updateMortalityCharts() {
       if (!this.charts.mortalityLine || !this.charts.mortalityBar) return;
 
-      // Line chart
-      const trendData = [
-        { day: "7天前", deaths: this.trendStats.deathCountSevenDaysAgo || 0, rate: this.trendStats.mortalityRateSevenDaysAgo || 0 },
-        { day: "6天前", deaths: this.trendStats.deathCountSixDaysAgo || 0, rate: this.trendStats.mortalityRateSixDaysAgo || 0 },
-        { day: "5天前", deaths: this.trendStats.deathCountFiveDaysAgo || 0, rate: this.trendStats.mortalityRateFiveDaysAgo || 0 },
-        { day: "4天前", deaths: this.trendStats.deathCountFourDaysAgo || 0, rate: this.trendStats.mortalityRateFourDaysAgo || 0 },
-        { day: "3天前", deaths: this.trendStats.deathCountThreeDaysAgo || 0, rate: this.trendStats.mortalityRateThreeDaysAgo || 0 },
-        { day: "2天前", deaths: this.trendStats.deathCountTwoDaysAgo || 0, rate: this.trendStats.mortalityRateTwoDaysAgo || 0 },
-        { day: "昨日", deaths: this.trendStats.deathCountYesterday || 0, rate: this.trendStats.mortalityRateYesterday || 0 },
-      ];
+      // Line chart：跟随车间/系统/池号等筛选
+      const trendData = this.resolveTrendData();
 
       this.charts.mortalityLine.setOption({
         tooltip: { trigger: 'axis' },
@@ -1499,26 +1563,32 @@ export default {
           { name: '死亡数', type: 'line', data: trendData.map(d => d.deaths), itemStyle: { color: '#f87171' }, smooth: true },
           { name: '死亡率', type: 'line', yAxisIndex: 1, data: trendData.map(d => d.rate), itemStyle: { color: '#fb923c' }, smooth: true }
         ]
-      });
+      }, true);
 
-      // Bar chart（跟随筛选）
-      const barNames = this.filteredMortalityData.map(p => p.displayLabel || p.pondName);
-      const todayData = this.filteredMortalityData.map(p => p.dayDead || 0);
-      const weekData = this.filteredMortalityData.map(p => p.weekDead || 0);
-      const totalData = this.filteredMortalityData.map(p => Number(p.deathQuantity) || 0);
+      // Bar chart：仅展示当前筛选范围内、有死亡数据的鱼池，避免主档空池干扰观感
+      const barPools = (this.filteredMortalityData || []).filter((p) => {
+        return (Number(p.dayDead) || 0) > 0
+          || (Number(p.weekDead) || 0) > 0
+          || (Number(p.monthDead) || 0) > 0
+          || (Number(p.deathQuantity) || 0) > 0
+      })
+      const barNames = barPools.map(p => p.displayLabel || p.pondName);
+      const todayData = barPools.map(p => p.dayDead || 0);
+      const weekData = barPools.map(p => p.weekDead || 0);
+      const totalData = barPools.map(p => Number(p.deathQuantity) || 0);
 
       this.charts.mortalityBar.setOption({
         tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
         legend: { bottom: 0, textStyle: { color: '#9ca3af' } },
         grid: { left: '3%', right: '4%', bottom: '15%', top: '10%', containLabel: true },
-        xAxis: { type: 'category', data: barNames, axisLabel: { color: '#9ca3af' } },
+        xAxis: { type: 'category', data: barNames.length ? barNames : ['暂无'], axisLabel: { color: '#9ca3af' } },
         yAxis: { type: 'value', axisLabel: { color: '#9ca3af' }, splitLine: { lineStyle: { color: '#1f2937' } } },
         series: [
-          { name: '今日', type: 'bar', data: todayData, itemStyle: { color: '#f87171' } },
-          { name: '本周', type: 'bar', data: weekData, itemStyle: { color: '#fb923c' } },
-          { name: '累计', type: 'bar', data: totalData, itemStyle: { color: '#fbbf24' } }
+          { name: '今日', type: 'bar', data: barNames.length ? todayData : [0], itemStyle: { color: '#f87171' } },
+          { name: '本周', type: 'bar', data: barNames.length ? weekData : [0], itemStyle: { color: '#fb923c' } },
+          { name: '累计', type: 'bar', data: barNames.length ? totalData : [0], itemStyle: { color: '#fbbf24' } }
         ]
-      });
+      }, true);
     }
   }
 }

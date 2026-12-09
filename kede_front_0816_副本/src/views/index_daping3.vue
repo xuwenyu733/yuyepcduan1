@@ -245,6 +245,7 @@
               <div class="card-body">
                 <div class="main-val">
                   <p class="val">{{ formatGrowthLatest() }} <span class="unit">kg</span></p>
+                  <p class="label">{{ growthLatestLabel }}</p>
                 </div>
                 <div ref="growthChart" class="mini-chart"></div>
                 <div class="grid-2 mt-1">
@@ -278,8 +279,9 @@
                   </div>
                   <div class="sub-item"><span class="label">入池体重</span><span class="val text-blue">{{ formatKg(overview.feedCoefficient && overview.feedCoefficient.initFishWeight) }}</span></div>
                   <div class="sub-item"><span class="label">累计死鱼量</span><span class="val text-red">{{ formatCount(overview.feedCoefficient && overview.feedCoefficient.sumDead) }}尾</span></div>
-                  <div class="sub-item"><span class="label">净增重</span><span class="val text-emerald">{{ formatKg(overview.feedCoefficient && overview.feedCoefficient.accumulatedWeightGain) }}</span>
+                  <div class="sub-item"><span class="label">净增重</span><span class="val text-emerald">{{ formatNetGain() }}</span>
                   </div>
+                  <div class="sub-item" v-if="feedDataNote"><span class="label">口径说明</span><span class="val text-amber" style="font-size:11px;line-height:1.3;">{{ feedDataNote }}</span></div>
                 </div>
               </div>
             </div>
@@ -810,6 +812,17 @@ export default {
     };
   },
   computed: {
+    growthLatestLabel() {
+      const list = (this.overview && this.overview.growthCurve) || [];
+      if (!list.length) return '暂无真实生长记录';
+      const latest = list[list.length - 1];
+      const day = this.formatDateKey(latest.staticDay);
+      return day ? `最近记录增重（${day}）` : '最近记录增重';
+    },
+    feedDataNote() {
+      const fc = this.overview && this.overview.feedCoefficient;
+      return (fc && fc.dataNote) || '';
+    },
     filteredAlerts() {
       const base = this.alertFilter === 'all'
         ? this.abnormalAlerts
@@ -1183,6 +1196,7 @@ export default {
           this.overview = Object.assign({}, this.overview, overviewRest);
           this.growthCurveData = (res.data.growthCurve || []).map(item => ({
             month: this.formatChartDay(item.staticDay),
+            dayKey: this.formatDateKey(item.staticDay),
             weight: Number(item.fishGainCount) || 0
           }));
           this.dataLoaded.overview = true;
@@ -1697,21 +1711,28 @@ export default {
     formatFcr() {
       const fc = this.overview.feedCoefficient;
       if (!fc) return '-';
-      const feed = Number(fc.feedCount) || 0;
-      const gain = Number(fc.accumulatedWeightGain) || 0;
-      if (gain <= 0) return '-';
+      const feed = Number(fc.fcrFeedCount != null ? fc.fcrFeedCount : fc.feedCount) || 0;
+      const gain = Number(fc.accumulatedWeightGain);
+      if (!Number.isFinite(gain) || gain <= 0 || feed <= 0) return '-';
       return (feed / gain).toFixed(2);
+    },
+    formatNetGain() {
+      const fc = this.overview.feedCoefficient;
+      if (!fc || fc.accumulatedWeightGain == null || fc.accumulatedWeightGain === '') return '-';
+      const gain = Number(fc.accumulatedWeightGain);
+      if (!Number.isFinite(gain) || gain <= 0) return '-';
+      return gain.toFixed(2) + 'kg';
     },
     formatGrowthLatest() {
       const list = this.overview.growthCurve || [];
-      if (!list.length) return '-';
+      if (!list.length) return '暂无';
       const latest = list[list.length - 1];
       return Number(latest.fishGainCount || 0).toFixed(2);
     },
     formatTodayGain() {
       const today = this.formatDateKey(new Date());
       const item = (this.overview.growthCurve || []).find(row => this.formatDateKey(row.staticDay) === today);
-      if (!item) return '0kg';
+      if (!item) return '暂无';
       return Number(item.fishGainCount || 0).toFixed(2) + 'kg';
     },
     formatChartDay(day) {

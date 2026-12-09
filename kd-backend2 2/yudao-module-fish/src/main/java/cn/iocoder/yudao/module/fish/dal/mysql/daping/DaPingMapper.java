@@ -28,7 +28,7 @@ public interface DaPingMapper {
             "            0) / 1000 " +
             "         * COALESCE(CAST(sdd.remark AS DECIMAL(10,2)), 50)) AS row_worth " +
             "    FROM zk_pond_fish_type zpft " +
-            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpft.pond_id AND zp.deleted = b'0' " +
             "    LEFT JOIN system_dict_data sdd ON CONVERT(sdd.value USING utf8mb4) = CONVERT(zpft.fish_type USING utf8mb4) " +
             "        AND sdd.dict_type = 'zk_pond_fish_types' AND sdd.deleted = b'0' " +
             "    WHERE zpft.deleted = b'0' " +
@@ -79,26 +79,34 @@ public interface DaPingMapper {
     List<PondHealthStatusVO> selectPondHealthStatusList(@Param("deptIds") List<Long> deptIds,
                                                         @Param("workshopId") Long workshopId);
 
+    /**
+     * 死亡率：分母用累计放苗量（add_type=1），排除软删除死亡/鱼池；
+     * 今日死亡率同样除以放苗量，不用当前存塘尾数。
+     */
     @Select("<script>SELECT " +
             "    t1.dayDead, " +
-            "    (t1.dayDead / t2.fishSum) AS dayDeadPer, " +
+            "    CASE WHEN t2.fishSum IS NULL OR t2.fishSum = 0 THEN 0 ELSE t1.dayDead / t2.fishSum END AS dayDeadPer, " +
             "    t1.sumDead, " +
-            "    (t1.sumDead / t2.fishSum) AS sumDeadPer, " +
+            "    CASE WHEN t2.fishSum IS NULL OR t2.fishSum = 0 THEN 0 ELSE t1.sumDead / t2.fishSum END AS sumDeadPer, " +
             "    t2.fishSum " +
             "FROM ( " +
             "    SELECT " +
             "        (SELECT 1) AS id, " +
-            "        SUM(CASE WHEN DATE(zpfd.create_time) = DATE(NOW()) THEN zpfd.fish_num ELSE 0 END) AS dayDead, " +
-            "        SUM(zpfd.fish_num) AS sumDead " +
+            "        COALESCE(SUM(CASE WHEN DATE(zpfd.create_time) = CURDATE() THEN zpfd.fish_num ELSE 0 END), 0) AS dayDead, " +
+            "        COALESCE(SUM(zpfd.fish_num), 0) AS sumDead " +
             "    FROM zk_pond_fish_detail zpfd " +
-            "    LEFT JOIN zk_pond zp ON zp.id = zpfd.pond_id " +
-            "    WHERE zpfd.add_type = '-2' AND zp.id IS NOT NULL " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpfd.pond_id AND zp.deleted = b'0' " +
+            "    WHERE zpfd.add_type = '-2' AND zpfd.deleted = b'0' " +
+            "      AND zpfd.pond_id IS NOT NULL AND zpfd.pond_id &gt; 0 " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
             DeptSqlFragments.AND_ZP_WORKSHOP_ID +
-            "    GROUP BY zpfd.add_type " +
             ") t1 " +
             "LEFT JOIN ( " +
-            "    SELECT (SELECT 1) AS id, SUM(fish_num) AS fishSum FROM zk_pond zp WHERE 1=1 " +
+            "    SELECT (SELECT 1) AS id, COALESCE(SUM(zpfd.fish_num), 0) AS fishSum " +
+            "    FROM zk_pond_fish_detail zpfd " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpfd.pond_id AND zp.deleted = b'0' " +
+            "    WHERE zpfd.add_type = '1' AND zpfd.deleted = b'0' " +
+            "      AND zpfd.pond_id IS NOT NULL AND zpfd.pond_id &gt; 0 " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
             DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             ") t2 ON t1.id = t2.id " +
@@ -116,62 +124,143 @@ public interface DaPingMapper {
             "    CASE WHEN totalWeight IS NULL OR totalWeight = 0 THEN 0 ELSE dayFeedCount / totalWeight END AS feedRate " +
             "FROM ( " +
             "    SELECT ( " +
-            "        SELECT COALESCE(SUM(total_weight), 0) FROM zk_pond WHERE 1=1 " +
+            "        SELECT COALESCE(SUM(total_weight), 0) FROM zk_pond WHERE deleted = b'0' " +
             DeptSqlFragments.AND_DEPT_ID_IN +
             DeptSqlFragments.AND_WORKSHOP_ID +
             "    ) AS totalWeight, ( " +
-            "        SELECT COALESCE(SUM(feed_count), 0) FROM zk_feeding_log " +
-            "        WHERE deleted = b'0' " +
-            "          AND feed_time &gt;= CURDATE() AND feed_time &lt; CURDATE() + INTERVAL 1 DAY " +
-            DeptSqlFragments.AND_DEPT_ID_IN +
-            DeptSqlFragments.AND_WORKSHOP_ID +
+            "        SELECT COALESCE(SUM(fl.feed_count), 0) FROM zk_feeding_log fl " +
+            "        INNER JOIN zk_pond zp ON zp.id = fl.pond_id AND zp.deleted = b'0' " +
+            "        WHERE fl.deleted = b'0' " +
+            "          AND fl.feed_time &gt;= CURDATE() AND fl.feed_time &lt; CURDATE() + INTERVAL 1 DAY " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             "    ) AS dayFeedCount " +
             ") t1</script>")
     PrecisionFeedingVO selectPrecisionFeeding(@Param("deptIds") List<Long> deptIds,
                                               @Param("workshopId") Long workshopId);
 
+    /**
+     * 生长曲线：真实打样且关联未删除鱼池；排除 SEED 与孤儿池（池不存在/已删）。
+     */
     @Select("<script>SELECT " +
-            "    static_day AS staticDay, " +
-            "    SUM(fish_gain_count) AS fishGainCount " +
-            "FROM zk_pond_gain_log WHERE 1=1 " +
-            DeptSqlFragments.AND_DEPT_ID_IN +
-            DeptSqlFragments.AND_WORKSHOP_ID +
-            " GROUP BY static_day " +
-            "ORDER BY static_day ASC</script>")
+            "    g.static_day AS staticDay, " +
+            "    SUM(g.fish_gain_count) AS fishGainCount " +
+            "FROM zk_pond_gain_log g " +
+            "INNER JOIN zk_pond zp ON zp.id = g.pond_id AND zp.deleted = b'0' " +
+            "WHERE g.deleted = b'0' " +
+            "  AND g.pond_id IS NOT NULL AND g.pond_id &gt; 0 " +
+            "  AND (g.batch_number IS NULL OR g.batch_number NOT LIKE 'SEED%') " +
+            "  AND (g.creator IS NULL OR g.creator &lt;&gt; 'seed') " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
+            " GROUP BY g.static_day " +
+            "ORDER BY g.static_day ASC</script>")
     List<GrowthCurveItemVO> selectGrowthCurveList(@Param("deptIds") List<Long> deptIds,
                                                   @Param("workshopId") Long workshopId);
 
+    /**
+     * 饲料系数相关：
+     * - 累计饲料：未删除投喂 ∧ 有效鱼池；
+     * - 入池体重：有效鱼池正尾数批次；
+     * - 净增重/FCR：按池(结束重量－入池重量)，排除规格倒挂池
+     *   （当前规格 &lt; 入池规格×0.2，如 353）以及零/负增重池（总重≤入池重），
+     *   不把负数抹成 0；上述池的投喂也不进入 FCR。
+     */
     @Select("<script>SELECT " +
-            "    (SELECT SUM(feed_count) FROM zk_feeding_log WHERE 1=1 " + DeptSqlFragments.AND_DEPT_ID_IN + DeptSqlFragments.AND_WORKSHOP_ID + ") AS feedCount, " +
+            "    t_feed.feedCount AS feedCount, " +
+            "    t_fcr_feed.fcrFeedCount AS fcrFeedCount, " +
             "    t1.accumulated_weight_gain AS accumulatedWeightGain, " +
             "    t2.sumDead, " +
-            "    t3.initFishWeight " +
+            "    t3.initFishWeight, " +
+            "    t1.anomalyPondCount AS anomalyPondCount, " +
+            "    CASE WHEN t1.anomalyPondCount &gt; 0 " +
+            "         THEN CONCAT('已排除', t1.anomalyPondCount, " +
+            "              '个规格倒挂或零增重鱼池后计算净增重/FCR（倒挂如2号池353：入池300g/当前5g；零增重池投喂不计入FCR）') " +
+            "         WHEN t1.accumulated_weight_gain IS NULL " +
+            "         THEN '有效鱼池净增重≤0，暂无可信FCR' " +
+            "         ELSE NULL END AS dataNote " +
             "FROM ( " +
-            "    SELECT (SELECT 1) AS id, SUM(accumulated_weight_gain) AS accumulated_weight_gain " +
-            "    FROM zk_fish_operation_log zfol " +
-            "    WHERE DATE(NOW()) = log_day " +
+            "    SELECT (SELECT 1) AS id, " +
+            "        CASE WHEN SUM(CASE WHEN ex.is_excluded = 0 " +
+            "                           THEN COALESCE(ex.gain_kg, 0) ELSE 0 END) &gt; 0 " +
+            "             THEN SUM(CASE WHEN ex.is_excluded = 0 " +
+            "                           THEN COALESCE(ex.gain_kg, 0) ELSE 0 END) " +
+            "             ELSE NULL END AS accumulated_weight_gain, " +
+            "        SUM(CASE WHEN ex.is_excluded = 1 THEN 1 ELSE 0 END) AS anomalyPondCount " +
+            "    FROM ( " +
+            "        SELECT zp.id AS pond_id, " +
+            "            COALESCE(zp.total_weight, 0) - COALESCE(i.init_kg, 0) AS gain_kg, " +
+            "            CASE WHEN i.is_spec_anomaly = 1 " +
+            "                  OR COALESCE(zp.total_weight, 0) - COALESCE(i.init_kg, 0) &lt;= 0 " +
+            "                 THEN 1 ELSE 0 END AS is_excluded " +
+            "        FROM zk_pond zp " +
+            "        INNER JOIN ( " +
+            "            SELECT zpf.pond_id, " +
+            "                SUM(zpf.init_fish_spec * zpf.fish_num / 1000) AS init_kg, " +
+            "                CASE WHEN AVG(zpf.init_fish_spec) &gt; 0 " +
+            "                      AND AVG(NULLIF(zpf.curr_fish_spec, 0)) &gt; 0 " +
+            "                      AND AVG(NULLIF(zpf.curr_fish_spec, 0)) &lt; AVG(zpf.init_fish_spec) * 0.2 " +
+            "                     THEN 1 ELSE 0 END AS is_spec_anomaly " +
+            "            FROM zk_pond_fish zpf " +
+            "            WHERE zpf.deleted = b'0' AND zpf.pond_id IS NOT NULL AND zpf.pond_id &gt; 0 " +
+            "              AND zpf.fish_num &gt; 0 " +
             DeptSqlFragments.AND_DEPT_ID_IN +
             DeptSqlFragments.AND_WORKSHOP_ID +
-            ") t1 " +
-            "LEFT JOIN ( " +
-            "    SELECT (SELECT 1) AS id, t1.sumDead " +
-            "    FROM ( " +
-            "        SELECT " +
-            "            SUM(CASE WHEN DATE(zpfd.create_time) = DATE(NOW()) THEN zpfd.fish_num ELSE 0 END) AS dayDead, " +
-            "            SUM(zpfd.fish_num) AS sumDead " +
-            "        FROM zk_pond_fish_detail zpfd " +
-            "        LEFT JOIN zk_pond zp ON zp.id = zpfd.pond_id " +
-            "        WHERE zpfd.add_type = '-2' AND zp.id IS NOT NULL " +
+            "            GROUP BY zpf.pond_id " +
+            "        ) i ON i.pond_id = zp.id " +
+            "        WHERE zp.deleted = b'0' " +
             DeptSqlFragments.AND_ZP_DEPT_ID_IN +
             DeptSqlFragments.AND_ZP_WORKSHOP_ID +
-            "        GROUP BY zpfd.add_type " +
-            "    ) t1 " +
-            ") t2 ON t1.id = t2.id " +
+            "    ) ex " +
+            ") t1 " +
             "LEFT JOIN ( " +
-            "    SELECT (SELECT 1) AS id, SUM(init_fish_spec * fish_num / 1000) AS initFishWeight " +
-            "    FROM zk_pond_fish zpf WHERE 1=1 " +
+            "    SELECT (SELECT 1) AS id, COALESCE(SUM(fl.feed_count), 0) AS feedCount " +
+            "    FROM zk_feeding_log fl " +
+            "    INNER JOIN zk_pond zp ON zp.id = fl.pond_id AND zp.deleted = b'0' " +
+            "    WHERE fl.deleted = b'0' " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
+            ") t_feed ON t1.id = t_feed.id " +
+            "LEFT JOIN ( " +
+            "    SELECT (SELECT 1) AS id, COALESCE(SUM(fl.feed_count), 0) AS fcrFeedCount " +
+            "    FROM zk_feeding_log fl " +
+            "    INNER JOIN zk_pond zp ON zp.id = fl.pond_id AND zp.deleted = b'0' " +
+            "    INNER JOIN ( " +
+            "        SELECT zpf.pond_id, " +
+            "            SUM(zpf.init_fish_spec * zpf.fish_num / 1000) AS init_kg " +
+            "        FROM zk_pond_fish zpf " +
+            "        WHERE zpf.deleted = b'0' AND zpf.pond_id IS NOT NULL AND zpf.pond_id &gt; 0 " +
+            "          AND zpf.fish_num &gt; 0 " +
             DeptSqlFragments.AND_DEPT_ID_IN +
             DeptSqlFragments.AND_WORKSHOP_ID +
+            "        GROUP BY zpf.pond_id " +
+            "        HAVING NOT (AVG(zpf.init_fish_spec) &gt; 0 " +
+            "               AND AVG(NULLIF(zpf.curr_fish_spec, 0)) &gt; 0 " +
+            "               AND AVG(NULLIF(zpf.curr_fish_spec, 0)) &lt; AVG(zpf.init_fish_spec) * 0.2) " +
+            "    ) ok ON ok.pond_id = fl.pond_id " +
+            "    WHERE fl.deleted = b'0' " +
+            "      AND COALESCE(zp.total_weight, 0) - COALESCE(ok.init_kg, 0) &gt; 0 " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
+            ") t_fcr_feed ON t1.id = t_fcr_feed.id " +
+            "LEFT JOIN ( " +
+            "    SELECT (SELECT 1) AS id, COALESCE(SUM(zpfd.fish_num), 0) AS sumDead " +
+            "    FROM zk_pond_fish_detail zpfd " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpfd.pond_id AND zp.deleted = b'0' " +
+            "    WHERE zpfd.add_type = '-2' AND zpfd.deleted = b'0' " +
+            "      AND zpfd.pond_id IS NOT NULL AND zpfd.pond_id &gt; 0 " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
+            ") t2 ON t1.id = t2.id " +
+            "LEFT JOIN ( " +
+            "    SELECT (SELECT 1) AS id, " +
+            "        COALESCE(SUM(zpf.init_fish_spec * zpf.fish_num / 1000), 0) AS initFishWeight " +
+            "    FROM zk_pond_fish zpf " +
+            "    INNER JOIN zk_pond zp ON zp.id = zpf.pond_id AND zp.deleted = b'0' " +
+            "    WHERE zpf.deleted = b'0' AND zpf.pond_id IS NOT NULL AND zpf.pond_id &gt; 0 " +
+            "      AND zpf.fish_num &gt; 0 " +
+            DeptSqlFragments.AND_ZP_DEPT_ID_IN +
+            DeptSqlFragments.AND_ZP_WORKSHOP_ID +
             ") t3 ON t1.id = t3.id " +
             "LIMIT 1</script>")
     FeedCoefficientVO selectFeedCoefficient(@Param("deptIds") List<Long> deptIds,
