@@ -1,24 +1,70 @@
 /**
- * 门头沟水质定时采样：拉传感器 → 写库 → 页面读库渲染
+ * 水质定时采样：拉传感器 → modules-api → PMIS realtime/history
+ * - 门头沟：DEVICE_ID → 门头沟1#/2#/3#
+ * - 鲸鲲：两台设备 → 鲸鲲A1#/A2#、鲸鲲B1#/B2#
  */
 const { getLatest, DEVICE_ID } = require('./hflrwlClient')
 const { persistFromLatest } = require('./waterDb')
+const { parseDeviceIds, jingkunSiteOptsForDevice } = require('./jingkunDevices')
 
-// 设备约 62s 一帧；30s 采一次足够，页面仍可 5s 读库。同帧由 waterDb 按 sample_time 去重
 const INTERVAL_MS = Math.max(
   5000,
   Number(process.env.HFLRWL_SAMPLE_INTERVAL_MS || 30000)
 )
+
+const JINGKUN_ENABLED = String(process.env.HFLRWL_JINGKUN_ENABLED || 'true').toLowerCase() !== 'false'
 
 let timer = null
 let running = false
 let lastOkAt = 0
 let lastError = ''
 let lastSaved = null
+let lastJingkun = null
 let tickCount = 0
 let consecutiveFailures = 0
 let nextAllowedAt = 0
 const MAX_BACKOFF_MS = 5 * 60 * 1000
+
+async function sampleMentougou({ writeHistory = true } = {}) {
+  const latest = await getLatest(DEVICE_ID)
+  const { live, saved } = await persistFromLatest(latest, {
+    writeHistory,
+    siteOpts: {
+      site: '门头沟',
+      poolNamePrefix: '门头沟',
+      poolCodePrefix: 'MTG',
+      workshop: '门头沟',
+      systemName: '门头沟系统',
+      source: 'mentougou-hflrwl',
+      rawPayloadId: 'mentougou'
+    }
+  })
+  return { live, saved }
+}
+
+async function sampleJingkun({ writeHistory = true } = {}) {
+  if (!JINGKUN_ENABLED) return { skipped: true, reason: 'disabled' }
+  const ids = parseDeviceIds()
+  const results = []
+  for (const id of ids) {
+    try {
+      const latest = await getLatest(id)
+      const siteOpts = jingkunSiteOptsForDevice(id)
+      const { live, saved } = await persistFromLatest(latest, { writeHistory, siteOpts })
+      results.push({
+        ok: true,
+        deviceId: id,
+        saved: saved && saved.saved,
+        skipped: saved && saved.skipped,
+        asOf: live && live.waterAsOf,
+        pools: ((live && live.pools) || []).map((p) => p.lake_name)
+      })
+    } catch (err) {
+      results.push({ ok: false, deviceId: id, error: String((err && err.message) || err) })
+    }
+  }
+  return { results }
+}
 
 async function sampleOnce({ writeHistory = true, force = false } = {}) {
   if (running) return { skipped: true, reason: 'inflight' }
@@ -27,20 +73,31 @@ async function sampleOnce({ writeHistory = true, force = false } = {}) {
   }
   running = true
   try {
-    const latest = await getLatest(DEVICE_ID)
-    const { live, saved } = await persistFromLatest(latest, { writeHistory })
+    const mentougou = await sampleMentougou({ writeHistory })
+    const jingkun = await sampleJingkun({ writeHistory })
+
     lastOkAt = Date.now()
     lastError = ''
-    lastSaved = saved
+    lastSaved = mentougou.saved
+    lastJingkun = jingkun
     consecutiveFailures = 0
     nextAllowedAt = 0
     tickCount += 1
+
+    const jkFail = ((jingkun && jingkun.results) || []).filter((r) => !r.ok)
+    if (jkFail.length) {
+      lastError = jkFail.map((r) => `${r.deviceId}:${r.error}`).join('; ')
+    }
+
     if (tickCount <= 3 || tickCount % 20 === 0) {
+      const jkSaved = ((jingkun && jingkun.results) || [])
+        .filter((r) => r.ok)
+        .reduce((n, r) => n + (Number(r.saved) || 0), 0)
       console.log(
-        `[fish/iot/sampler] ok saved=${saved.saved} skipped=${saved.skipped || 0} asOf=${live && live.waterAsOf} tick=${tickCount}`
+        `[fish/iot/sampler] ok mtg_saved=${mentougou.saved && mentougou.saved.saved} jk_pmis_saved=${jkSaved} asOf=${mentougou.live && mentougou.live.waterAsOf} tick=${tickCount}`
       )
     }
-    return { ok: true, live, saved }
+    return { ok: true, mentougou, jingkun }
   } catch (err) {
     lastError = String((err && err.message) || err)
     consecutiveFailures += 1
@@ -57,8 +114,9 @@ async function sampleOnce({ writeHistory = true, force = false } = {}) {
 
 function startWaterSampler() {
   if (timer) return getSamplerStatus()
-  console.log(`[fish/iot/sampler] start interval=${INTERVAL_MS}ms`)
-  // 启动先采一针，再进入周期
+  console.log(
+    `[fish/iot/sampler] start interval=${INTERVAL_MS}ms jingkun=${JINGKUN_ENABLED ? parseDeviceIds().join(',') : 'off'} target=PMIS`
+  )
   sampleOnce({ writeHistory: true }).catch(() => {})
   timer = setInterval(() => {
     sampleOnce({ writeHistory: true }).catch(() => {})
@@ -79,15 +137,21 @@ function getSamplerStatus() {
     running: !!timer,
     inflight: running,
     intervalMs: INTERVAL_MS,
+    jingkunEnabled: JINGKUN_ENABLED,
+    jingkunDevices: parseDeviceIds(),
+    jingkunTarget: 'pmis',
     lastOkAt: lastOkAt || null,
     lastError: lastError || '',
     lastSaved,
+    lastJingkun,
     tickCount
   }
 }
 
 module.exports = {
   sampleOnce,
+  sampleMentougou,
+  sampleJingkun,
   startWaterSampler,
   stopWaterSampler,
   getSamplerStatus,

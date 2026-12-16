@@ -399,20 +399,25 @@
                       </div>
                       <p class="workshop" :title="item.workshop">{{ item.workshop }}</p>
                       <div class="params">
-                        <div class="param"><svg class="icon text-yellow" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                          </svg><span>{{ formatElectrical(item.voltage, 'V') }}</span></div>
-                        <div class="param"><svg class="icon text-blue" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M18 20V10" />
-                            <path d="M12 20V4" />
-                            <path d="M6 20v-6" />
-                          </svg><span>{{ formatElectrical(item.current, 'A') }}</span></div>
-                        <div class="param"><svg class="icon text-cyan" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                          </svg><span>{{ formatElectrical(item.frequency, 'Hz') }}</span></div>
+                        <template v-if="hasElectricalParams(item)">
+                          <div class="param"><svg class="icon text-yellow" viewBox="0 0 24 24" fill="none"
+                              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                            </svg><span>{{ formatElectrical(item.voltage, 'V') }}</span></div>
+                          <div class="param"><svg class="icon text-blue" viewBox="0 0 24 24" fill="none"
+                              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M18 20V10" />
+                              <path d="M12 20V4" />
+                              <path d="M6 20v-6" />
+                            </svg><span>{{ formatElectrical(item.current, 'A') }}</span></div>
+                          <div class="param"><svg class="icon text-cyan" viewBox="0 0 24 24" fill="none"
+                              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                            </svg><span>{{ formatElectrical(item.frequency, 'Hz') }}</span></div>
+                        </template>
+                        <div v-else class="param">
+                          <span>{{ formatMonitorValue(item) }}</span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -673,7 +678,7 @@ import { fetchOverviewMonitor } from '@/utils/dashboardLiveBridge';
 import { loadOverviewAlerts, formatAlarmContentForDisplay, formatAlarmTitleForDisplay } from '@/utils/zkAlarmShared';
 import { deviceStatusLabel } from '@/utils/deviceDemoData';
 import { getThresholdModule, resolveDeviceMetrics } from '@/utils/thresholdConfig';
-import { loadSharedSiteOptions, peekSharedSiteOptions, pickWorkshopOptionItems, pickSystemOptionItems, isAlarmInUserSiteScope, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
+import { loadSharedSiteOptions, peekSharedSiteOptions, pickWorkshopOptionItems, pickSystemOptionItems, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope';
 import { normalizeLakeName, formatWorkshop, formatSystem } from '@/utils/siteNaming';
 import { fetchUnifiedHealthList } from '@/utils/healthPreviewBridge';
@@ -815,6 +820,7 @@ export default {
     growthLatestLabel() {
       const list = (this.overview && this.overview.growthCurve) || [];
       if (!list.length) return '暂无真实生长记录';
+      if (this.overview.growthCurveDemo) return '演示数据（无有效打样记录）';
       const latest = list[list.length - 1];
       const day = this.formatDateKey(latest.staticDay);
       return day ? `最近记录增重（${day}）` : '最近记录增重';
@@ -831,11 +837,10 @@ export default {
       return base || [];
     },
     scopedEquipmentStatus() {
-      // 设备列表接口已带 deptId；无车间标注的本部门设备放行，鱼池编码不做硬匹配
-      // 异常状态置前展示（故障 → 警告 → 停止/维护 → 运行），便于首屏一眼发现非正常运行设备
+      // 监控接口已按 deptId 过滤；勿再用车间白名单二次过滤。
+      // sharedSiteOptions 未就绪时 isAlarmInUserSiteScope 会整卡滤空（与健康评分同坑）。
       const order = { fault: 0, warn: 1, stopped: 2, maintenance: 3, running: 4 };
       return (this.allEquipmentStatus || [])
-        .filter((d) => isAlarmInUserSiteScope(d, this.sharedSiteOptions))
         .slice()
         .sort((a, b) => (order[a.status] != null ? order[a.status] : 9) - (order[b.status] != null ? order[b.status] : 9));
     },
@@ -866,6 +871,9 @@ export default {
     },
     waterQualityPoolDisplay() {
       if (!this.waterQualityPoolName || this.waterQualityPoolName === '全厂') {
+        if (this.waterSource === 'jingkun-hflrwl' || this.waterSource === 'jingkun-db') {
+          return '全厂（鲸鲲实时）'
+        }
         return this.waterSource === 'mentougou-hflrwl' || this.waterSource === 'mentougou-db'
           ? '全厂（门头沟实时）'
           : '全厂';
@@ -1577,6 +1585,23 @@ export default {
       const n = Number(val);
       if (!Number.isFinite(n)) return '--';
       return n + unit;
+    },
+    hasElectricalParams(item) {
+      if (!item) return false;
+      return [item.voltage, item.current, item.frequency].some((v) => {
+        if (v == null || v === '') return false;
+        return Number.isFinite(Number(v));
+      });
+    },
+    /** 京昆水质类设备无电压/电流时展示 currValue */
+    formatMonitorValue(item) {
+      if (!item) return '--';
+      const v = item.currValue;
+      if (v == null || v === '') return '--';
+      const n = Number(v);
+      const num = Number.isFinite(n) ? n : v;
+      const unit = String(item.unit || '').trim();
+      return unit ? (num + unit) : String(num);
     },
     async loadEnergyCost(force = false) {
       try {

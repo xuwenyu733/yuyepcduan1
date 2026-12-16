@@ -298,9 +298,28 @@ function buildRealtimeRow(pond, metrics, id, index, opts) {
   }
 }
 
-/** 门头沟 pools[] → 水质页 realtime 行（真值） */
-function realtimeFromMentougouPools(pools, waterAsOf) {
+function workshopLabelFromSource(source) {
+  const s = String(source || '')
+  if (s.includes('jingkun') || s.includes('鲸鲲')) return '鲸鲲基地'
+  if (s.includes('mentougou') || s.includes('门头沟')) return '门头沟基地'
+  return '鲸鲲基地'
+}
+
+function isSensorPoolSource(source) {
+  const s = String(source || '')
+  return (
+    s.includes('mentougou') ||
+    s.includes('jingkun') ||
+    s.includes('门头沟') ||
+    s.includes('鲸鲲')
+  )
+}
+
+/** IoT/PMIS pools[] → 水质页 realtime 行（真值） */
+function realtimeFromMentougouPools(pools, waterAsOf, source) {
   const list = Array.isArray(pools) ? pools : []
+  const src = source || 'jingkun-db'
+  const workshopName = workshopLabelFromSource(src)
   return list.map((p, i) => {
     const metrics = {
       lake_temp: p.lake_temp,
@@ -317,15 +336,15 @@ function realtimeFromMentougouPools(pools, waterAsOf) {
       lake_p: p.lake_p,
       lake_n: p.lake_n,
       created_time: waterAsOf || formatDateTime(new Date()),
-      source: 'mentougou-hflrwl'
+      source: src
     }
     const row = buildRealtimeRow(
       {
-        lake_name: p.lake_name || p.name || `门头沟${p.idx || i + 1}#`,
+        lake_name: p.lake_name || p.name || `监测点${p.idx || i + 1}#`,
         pondDetailNum: p.lake_name || p.name,
         pondName: p.lake_name || p.name,
-        workshopName: '门头沟基地',
-        source: 'mentougou-hflrwl'
+        workshopName,
+        source: src
       },
       metrics,
       p.idx || i + 1,
@@ -561,11 +580,11 @@ async function fetchMentougouWaterMonitor() {
       if (!(mon.pools || []).length && Array.isArray(res.data.pools)) {
         mon.pools = res.data.pools
       }
-      mon.source = res.data.source || 'mentougou-hflrwl'
+      mon.source = res.data.source || 'jingkun-db'
       return mon
     }
   } catch (e) {
-    console.warn('[waterQualityLive] mentougou iot', e && (e.message || e))
+    console.warn('[waterQualityLive] iot water-live', e && (e.message || e))
   }
   return null
 }
@@ -734,20 +753,20 @@ export async function fetchWaterQualityLiveData(force = false) {
     }
     if (!mon) mon = emptyMon
 
-    const mentougouPools = (mon && mon.pools) || []
-    const fromMentougou = (mon && mon.source === 'mentougou-hflrwl') || mentougouPools.length > 0
+    const sensorPools = (mon && mon.pools) || []
+    const fromSensorPools = isSensorPoolSource(mon && mon.source) || sensorPools.length > 0
 
     let ponds = pondsFromSiteOptions(siteOpts)
     if (!ponds.length && cachedPonds.length) ponds = cachedPonds
-    if (!ponds.length && deptId != null && !fromMentougou) {
+    if (!ponds.length && deptId != null && !fromSensorPools) {
       ponds = await fetchAllDeptPonds().catch((e) => {
         console.warn('[waterQualityLive] ponds fallback', e && (e.message || e))
         return []
       })
     }
 
-    // 有归属部门、无鱼池、且没有门头沟真探头：空页
-    if (deptId != null && !ponds.length && !fromMentougou) {
+    // 有归属部门、无鱼池、且没有传感器真探头：空页
+    if (deptId != null && !ponds.length && !fromSensorPools) {
       const empty = {
         realtime: [],
         history: [],
@@ -765,9 +784,13 @@ export async function fetchWaterQualityLiveData(force = false) {
 
     const metrics = metricsFromMonitor(mon || emptyMon)
     let realtime = []
-    // P0：有门头沟分池真值 → 只渲染探头对应的池，exact，禁止铺满 40 池 + vary
-    if (mentougouPools.length) {
-      realtime = realtimeFromMentougouPools(mentougouPools, (mon && mon.waterAsOf) || '')
+    // P0：有传感器分池真值 → 只渲染探头对应的池，exact，禁止铺满 40 池 + vary
+    if (sensorPools.length) {
+      realtime = realtimeFromMentougouPools(
+        sensorPools,
+        (mon && mon.waterAsOf) || '',
+        (mon && mon.source) || ''
+      )
     } else if (ponds.length) {
       realtime = ponds.map((p, i) => buildRealtimeRow(p, metrics, p.id || i + 1, i, { exact: false }))
     } else if (platform && demoRealtime.length) {
@@ -779,7 +802,7 @@ export async function fetchWaterQualityLiveData(force = false) {
     const poolNames = realtime.map((r) => r.lake_name)
     let history = []
     let historyPending = false
-    if (fromMentougou) {
+    if (fromSensorPools) {
       // 真历史：开放 properties/history（BFF 降采样）；首屏短等，超时用当前点占位（不造假曲线）
       const histRace = await Promise.race([
         mentougouHistPromise
@@ -820,7 +843,7 @@ export async function fetchWaterQualityLiveData(force = false) {
           mentougouHistPromise
             .then((rows) => {
               if (!rows || !rows.length || !_wqResultCache) return
-              if (_wqResultCache.source !== 'mentougou-hflrwl') return
+              if (!isSensorPoolSource(_wqResultCache.source)) return
               _wqResultCache = { ..._wqResultCache, history: rows, historyPending: false }
             })
             .catch(() => {})
@@ -846,14 +869,14 @@ export async function fetchWaterQualityLiveData(force = false) {
     const result = {
       realtime,
       history,
-      historyPending: fromMentougou ? historyPending || mentougouHistoryLooksStub(history, realtime) : false,
+      historyPending: fromSensorPools ? historyPending || mentougouHistoryLooksStub(history, realtime) : false,
       warnings: buildWarnings(realtime, cfg),
       waterAsOf,
       waterAsOfTs,
       dataStale,
       source: (mon && mon.source) || '',
       emptyDeptSites: false,
-      metricsIncomplete: !monitorHasValues(mon) && !mentougouPools.length
+      metricsIncomplete: !monitorHasValues(mon) && !sensorPools.length
     }
     _wqResultCache = result
     // 空指标只短缓存，避免刷新前一直卡在「--」

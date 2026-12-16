@@ -3,10 +3,13 @@ const { getLatest, getPropertiesHistory, getConfig, DEVICE_ID } = require('../io
 const { mapToWaterLive } = require('../iot/mapWaterLive')
 const { mapToWaterHistory } = require('../iot/mapWaterHistory')
 const {
-  loadMentougouLiveFromDb,
-  loadMentougouHistoryFromDb,
-  persistFromLatest
+  persistFromLatest,
+  loadLiveFromDbBySite,
+  loadHistoryFromDbBySite,
+  normalizeSiteKey,
+  defaultWaterLiveSite
 } = require('../iot/waterDb')
+const { parseDeviceIds, jingkunSiteOptsForDevice } = require('../iot/jingkunDevices')
 const { sampleOnce, getSamplerStatus } = require('../iot/waterSampler')
 
 const router = express.Router()
@@ -19,6 +22,27 @@ const waterLiveInflight = new Map()
 const waterHistoryCache = new Map()
 const waterHistoryInflight = new Map()
 
+function mentougouSiteOpts() {
+  return {
+    site: '门头沟',
+    poolNamePrefix: '门头沟',
+    poolCodePrefix: 'MTG',
+    workshop: '门头沟',
+    systemName: '门头沟系统',
+    source: 'mentougou-hflrwl',
+    rawPayloadId: 'mentougou'
+  }
+}
+
+function resolveLiveDeviceId(site, queryDeviceId) {
+  if (queryDeviceId) return String(queryDeviceId)
+  if (site === 'jingkun') {
+    const ids = parseDeviceIds()
+    return ids[0] || DEVICE_ID
+  }
+  return DEVICE_ID
+}
+
 /** 原始 latest 属性（调试用） */
 router.get('/latest', async (req, res) => {
   try {
@@ -29,18 +53,20 @@ router.get('/latest', async (req, res) => {
     console.error('[fish/iot/latest]', err && err.message ? err.message : err)
     res.status(502).json({
       code: 502,
-      message: (err && err.message) || '门头沟 IoT latest 拉取失败'
+      message: (err && err.message) || 'IoT latest 拉取失败'
     })
   }
 })
 
 /**
- * 水质 live：响应级短缓存 + 单飞合并 + 陈旧兜底，避免多端/轮询打爆上游
+ * 水质 live：?site=jingkun|mentougou（默认鲸鲲）
+ * 读 PMIS 分池；失败再回上游 latest
  */
 router.get('/water-live', async (req, res) => {
   const forceUpstream = String(req.query.force || '') === '1'
-  const deviceId = String(req.query.deviceId || DEVICE_ID)
-  const cacheKey = deviceId
+  const site = normalizeSiteKey(req.query.site || defaultWaterLiveSite())
+  const deviceId = resolveLiveDeviceId(site, req.query.deviceId)
+  const cacheKey = `${site}|${deviceId}`
   const cached = waterLiveCache.get(cacheKey)
 
   if (!forceUpstream && cached && Date.now() - cached.at < WATER_LIVE_CACHE_MS) {
@@ -53,22 +79,26 @@ router.get('/water-live', async (req, res) => {
       job = (async () => {
         if (!forceUpstream) {
           try {
-            const fromDb = await loadMentougouLiveFromDb()
+            const fromDb = await loadLiveFromDbBySite(site)
             if (fromDb && (fromDb.pools || []).length) {
-              // 库表无饱和度/水位列：用短缓存 latest 补齐附属量 + 设备开关
               try {
                 const latest = await getLatest(deviceId)
-                const live = mapToWaterLive(latest)
-                const byIdx = new Map((live.pools || []).map((p) => [Number(p.idx), p]))
-                fromDb.pools = (fromDb.pools || []).map((p) => {
-                  const hit = byIdx.get(Number(p.idx))
-                  if (!hit) return p
-                  return {
-                    ...p,
-                    do_saturation: hit.do_saturation != null ? hit.do_saturation : p.do_saturation,
-                    water_level: hit.water_level != null ? hit.water_level : p.water_level
-                  }
-                })
+                const siteOpts =
+                  site === 'jingkun' ? jingkunSiteOptsForDevice(deviceId) : mentougouSiteOpts()
+                const live = mapToWaterLive(latest, siteOpts)
+                // 鲸鲲多设备：库内已是 A/B 分池真名，勿用单设备探头 idx 覆盖湖名
+                if (site === 'mentougou') {
+                  const byIdx = new Map((live.pools || []).map((p) => [Number(p.idx), p]))
+                  fromDb.pools = (fromDb.pools || []).map((p) => {
+                    const hit = byIdx.get(Number(p.idx))
+                    if (!hit) return p
+                    return {
+                      ...p,
+                      do_saturation: hit.do_saturation != null ? hit.do_saturation : p.do_saturation,
+                      water_level: hit.water_level != null ? hit.water_level : p.water_level
+                    }
+                  })
+                }
                 fromDb.extras = Object.assign({}, fromDb.extras || {}, live.extras || {})
                 if (live.monitorMetrics) {
                   fromDb.monitorMetrics = Object.assign({}, fromDb.monitorMetrics || {}, {
@@ -88,16 +118,19 @@ router.get('/water-live', async (req, res) => {
         }
 
         const latest = await getLatest(deviceId)
+        const siteOpts = site === 'jingkun' ? jingkunSiteOptsForDevice(deviceId) : mentougouSiteOpts()
         let live
         try {
-          const persisted = await persistFromLatest(latest, { writeHistory: true })
+          const persisted = await persistFromLatest(latest, { writeHistory: true, siteOpts })
           live = persisted.live
         } catch (persistErr) {
-          // PMIS 写入失败时仍返回已拉到的实时传感器数据，避免 502
           console.warn('[fish/iot/water-live] persist skip:', persistErr && persistErr.message)
-          live = mapToWaterLive(latest)
+          live = mapToWaterLive(latest, siteOpts)
         }
-        const out = { ...live, source: live.source || 'mentougou-hflrwl' }
+        const out = {
+          ...live,
+          source: live.source || (site === 'jingkun' ? 'jingkun-hflrwl' : 'mentougou-hflrwl')
+        }
         waterLiveCache.set(cacheKey, { at: Date.now(), data: out })
         return out
       })().finally(() => {
@@ -118,18 +151,19 @@ router.get('/water-live', async (req, res) => {
     console.error('[fish/iot/water-live]', err && err.message ? err.message : err)
     res.status(502).json({
       code: 502,
-      message: (err && err.message) || '门头沟水质实时拉取失败'
+      message: (err && err.message) || '水质实时拉取失败'
     })
   }
 })
 
 /**
- * 水质历史：响应级短缓存 + 单飞合并 + 陈旧兜底
+ * 水质历史：?site=jingkun|mentougou
  */
 router.get('/water-history', async (req, res) => {
   const hours = Math.min(168, Math.max(1, Number(req.query.hours) || 168))
-  const deviceId = String(req.query.deviceId || DEVICE_ID)
-  const cacheKey = `${deviceId}|${hours}`
+  const site = normalizeSiteKey(req.query.site || defaultWaterLiveSite())
+  const deviceId = resolveLiveDeviceId(site, req.query.deviceId)
+  const cacheKey = `${site}|${deviceId}|${hours}`
   const cached = waterHistoryCache.get(cacheKey)
 
   if (cached && Date.now() - cached.at < WATER_HISTORY_CACHE_MS) {
@@ -141,9 +175,10 @@ router.get('/water-history', async (req, res) => {
     if (!job) {
       job = (async () => {
         try {
-          const fromDb = await loadMentougouHistoryFromDb(hours)
-          // 有一定点数再认库（避免刚启动只有几条）
-          if (fromDb && (fromDb.history || []).length >= 6) {
+          const fromDb = await loadHistoryFromDbBySite(site, hours)
+          // 鲸鲲刚接入点数少也返回；门头沟仍要求一定点数
+          const minPoints = site === 'jingkun' ? 1 : 6
+          if (fromDb && (fromDb.history || []).length >= minPoints) {
             waterHistoryCache.set(cacheKey, { at: Date.now(), data: fromDb })
             return fromDb
           }
@@ -175,7 +210,7 @@ router.get('/water-history', async (req, res) => {
     console.error('[fish/iot/water-history]', err && err.message ? err.message : err)
     res.status(502).json({
       code: 502,
-      message: (err && err.message) || '门头沟水质历史拉取失败'
+      message: (err && err.message) || '水质历史拉取失败'
     })
   }
 })
@@ -199,6 +234,7 @@ router.get('/config', (req, res) => {
     code: 0,
     data: {
       ...getConfig(),
+      defaultWaterLiveSite: defaultWaterLiveSite(),
       sampler: getSamplerStatus()
     }
   })

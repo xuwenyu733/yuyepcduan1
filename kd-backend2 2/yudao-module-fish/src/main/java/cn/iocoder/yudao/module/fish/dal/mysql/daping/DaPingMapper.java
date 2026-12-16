@@ -159,6 +159,19 @@ public interface DaPingMapper {
                                                   @Param("workshopId") Long workshopId);
 
     /**
+     * 无有效打样时的演示曲线（SEED），仅作总览占位，前端需标注「演示」。
+     */
+    @Select("SELECT " +
+            "    g.static_day AS staticDay, " +
+            "    SUM(g.fish_gain_count) AS fishGainCount " +
+            "FROM zk_pond_gain_log g " +
+            "WHERE g.deleted = b'0' " +
+            "  AND (g.batch_number LIKE 'SEED%' OR g.creator = 'seed') " +
+            "GROUP BY g.static_day " +
+            "ORDER BY g.static_day ASC")
+    List<GrowthCurveItemVO> selectGrowthCurveDemoList();
+
+    /**
      * 饲料系数相关：
      * - 累计饲料：未删除投喂 ∧ 有效鱼池；
      * - 入池体重：有效鱼池正尾数批次；

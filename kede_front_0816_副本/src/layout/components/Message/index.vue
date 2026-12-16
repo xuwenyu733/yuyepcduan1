@@ -340,8 +340,36 @@ export default {
 </script>
 
 <style>
-.el-badge__content.is-fixed {
-  top: 10px;
+/* 仅约束通知铃铛角标，避免全局 .el-badge 把「99」顶偏盖住头像 */
+.notify-message-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding-right: 12px;
+  margin-right: 6px;
+  overflow: visible;
+  vertical-align: middle;
+}
+.notify-message-wrap .el-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  overflow: visible;
+}
+.notify-message-wrap .el-badge__content.is-fixed {
+  top: 0;
+  right: 0;
+  transform: translateY(-40%) translateX(40%);
+  z-index: 2;
+  height: 18px;
+  line-height: 18px;
+  padding: 0 5px;
+  font-size: 11px;
+  border: none;
+  box-shadow: 0 0 0 1px rgba(15, 26, 38, 0.85);
 }
 
 /* 弹层挂到 body，需非 scoped；暗色主题下固定不透明底色，避免被其他模块未定义 CSS 变量盖成透明 */
@@ -465,6 +493,7 @@ export default {
   font-size: 20px;
   cursor: pointer;
   vertical-align: middle;
+  display: inline-block;
 }
 .notify-panel__head {
   display: flex;

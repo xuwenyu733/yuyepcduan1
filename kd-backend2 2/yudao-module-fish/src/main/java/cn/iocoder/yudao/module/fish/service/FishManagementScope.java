@@ -76,6 +76,21 @@ public class FishManagementScope {
         return ids;
     }
 
+    /**
+     * 基地/车间负责人可见部门：
+     * - system_dept.leader_user_id 负责的部门及下级；
+     * - 具备负责人角色但未挂 leader_user_id 时，按本人所属部门及下级兜底。
+     */
+    public Set<Long> managedDepartmentIds(long userId, Long ownDeptId) {
+        Set<Long> ids = new HashSet<>(ledDepartments(userId));
+        if (hasManagementRole(userId) && ownDeptId != null) {
+            ids.add(ownDeptId);
+            ids.addAll(departments.getChildDeptIdListFromCache(ownDeptId));
+        }
+        ids.remove(null);
+        return ids;
+    }
+
     public boolean isSupervisor(long userId) {
         return hasManagementRole(userId) || !ledDepartments(userId).isEmpty();
     }

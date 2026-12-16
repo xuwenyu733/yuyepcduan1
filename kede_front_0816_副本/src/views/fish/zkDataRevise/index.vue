@@ -5,8 +5,12 @@
     <el-form :model="queryParams" ref="queryForm" size="small" :inline="true" v-show="showSearch" label-width="100px">
       <el-form-item label="修正人" prop="userId">
         <el-select style="width:100%;" v-model="queryParams.userId" placeholder="请选择修正人" filterable clearable>
-          <el-option v-for="item in userList1" :key="item.id" :label="item.nickname"
-            :value="item.id"></el-option>
+          <el-option
+            v-for="item in userList1"
+            :key="item.id"
+            :label="item.nickname ? (item.username ? `${item.nickname}（${item.username}）` : item.nickname) : (item.username || item.id)"
+            :value="item.id"
+          ></el-option>
         </el-select>
       </el-form-item>
       <el-form-item label="修正时间" prop="createTime">

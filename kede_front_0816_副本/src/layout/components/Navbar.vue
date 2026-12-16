@@ -41,8 +41,8 @@
           </el-tooltip>
         </template>
 
-        <!-- 站内信 / 通知中心（窄屏与桌面端常驻可见） -->
-        <notify-message class="right-menu-item hover-effect" />
+        <!-- 站内信 / 通知中心（窄屏与桌面端常驻可见；角标需留空隙避免盖住头像） -->
+        <notify-message class="right-menu-item hover-effect notify-entry" />
 
         <el-dropdown class="avatar-container right-menu-item hover-effect" trigger="click" popper-class="user-dropdown-popper">
           <div class="avatar-wrapper">
@@ -347,8 +347,16 @@ export default {
     }
   }
 
+  .notify-entry {
+    overflow: visible;
+    padding-right: 14px;
+    margin-right: 4px;
+  }
+
   .avatar-container {
     margin-left: 8px;
+    position: relative;
+    z-index: 1;
 
     ::v-deep .el-dropdown-menu {
       background: #000000 !important;

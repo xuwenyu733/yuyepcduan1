@@ -291,21 +291,43 @@ public class ZkFeedingLogController {
     }
 
     public void enhancerList(List<ZkFeedingLogDO> tList) {
-        if(EasyListUtil.isEmpty(tList)) return;
-        // 1. 找 对应数据
-        Set<Long> pondIdSet = tList.stream().filter(obj -> {
-            return StringUtil.isEmptyWith0(obj.getPondDetailNum()) ||
-                    StringUtil.isEmptyWith0(obj.getPondSystemName());
-        }).map(ZkFeedingLogDO::getPondId).collect(Collectors.toSet());
-        List<ZkPondDO> oList = zkPondService.getZkPondList(pondIdSet);
-        if(EasyListUtil.isEmpty(oList)) return;
-        // 2. 赋值
+        if (EasyListUtil.isEmpty(tList)) return;
         List<ZkFeedingLogDO> finalNeedUpdate = new ArrayList<>();
-        CommonUtil.origins2Targets4(oList, ZkPondDO::getId, tList, ZkFeedingLogDO::getPondId, (ZkPondDO o, ZkFeedingLogDO t) -> {
-            t.setPondDetailNum(o.getPondDetailNum()).setPondSystemName(t.getPondSystemName());
-            finalNeedUpdate.add(t);
-        });
-        if(EasyListUtil.isNotEmpty(finalNeedUpdate)) zkFeedingLogService.customUpdateBatch(finalNeedUpdate);
+        // 1. 投喂成本与单价×数量不一致时回填（避免列表/统计显示异常）
+        for (ZkFeedingLogDO t : tList) {
+            if (t == null || t.getFeedCount() == null || t.getFeedingPrice() == null) continue;
+            BigDecimal expect = EasyBigDecimalUtil.multiply(t.getFeedCount(), t.getFeedingPrice());
+            if (expect == null) continue;
+            BigDecimal oldCost = t.getFeedingCost() == null ? BigDecimal.ZERO : t.getFeedingCost();
+            if (oldCost.subtract(expect).abs().compareTo(new BigDecimal("0.01")) > 0) {
+                t.setFeedingCost(expect);
+                finalNeedUpdate.add(t);
+            }
+        }
+        // 2. 回填池号/系统名（此前误写成 t.getPondSystemName()，系统名永远补不上）
+        Set<Long> pondIdSet = tList.stream()
+                .filter(obj -> obj != null && obj.getPondId() != null)
+                .filter(obj -> StringUtil.isEmptyWith0(obj.getPondDetailNum())
+                        || StringUtil.isEmptyWith0(obj.getPondSystemName())
+                        || StringUtil.isEmptyWith0(obj.getPondName())
+                        || StringUtil.isEmptyWith0(obj.getWorkshopName()))
+                .map(ZkFeedingLogDO::getPondId)
+                .collect(Collectors.toSet());
+        if (!pondIdSet.isEmpty()) {
+            List<ZkPondDO> oList = zkPondService.getZkPondList(pondIdSet);
+            if (EasyListUtil.isNotEmpty(oList)) {
+                CommonUtil.origins2Targets4(oList, ZkPondDO::getId, tList, ZkFeedingLogDO::getPondId, (ZkPondDO o, ZkFeedingLogDO t) -> {
+                    if (StringUtil.isEmptyWith0(t.getPondDetailNum())) t.setPondDetailNum(o.getPondDetailNum());
+                    if (StringUtil.isEmptyWith0(t.getPondSystemName())) t.setPondSystemName(o.getPondSystemName());
+                    if (StringUtil.isEmptyWith0(t.getPondName())) t.setPondName(o.getPondName());
+                    if (StringUtil.isEmptyWith0(t.getWorkshopName())) t.setWorkshopName(o.getWorkshopName());
+                    if (StringUtil.isEmptyWith0(t.getPondNum())) t.setPondNum(o.getPondNum());
+                    if (t.getWorkshopId() == null) t.setWorkshopId(o.getWorkshopId());
+                    if (!finalNeedUpdate.contains(t)) finalNeedUpdate.add(t);
+                });
+            }
+        }
+        if (EasyListUtil.isNotEmpty(finalNeedUpdate)) zkFeedingLogService.customUpdateBatch(finalNeedUpdate);
     }
 
     @GetMapping("/export-excel")
@@ -315,6 +337,7 @@ public class ZkFeedingLogController {
     public void exportZkFeedingLogExcel(@Valid ZkFeedingLogExportReqVO exportReqVO,
               HttpServletResponse response) throws IOException {
         List<ZkFeedingLogDO> list = zkFeedingLogService.getZkFeedingLogList(exportReqVO);
+        enhancerList(list);
         // 导出 Excel
         List<ZkFeedingLogExcelVO> datas = BeanUtils.toBean(list, ZkFeedingLogExcelVO.class);
         ExcelUtils.write(response, "投喂记录.xls", "数据", ZkFeedingLogExcelVO.class, datas);

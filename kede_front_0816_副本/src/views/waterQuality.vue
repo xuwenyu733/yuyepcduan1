@@ -1033,7 +1033,10 @@ export default {
         const histLen = (this.history_data || []).length;
         const poolCount = Math.max(1, (this.realtime_data || []).length);
         if (
-          data.source === 'mentougou-hflrwl' &&
+          (data.source === 'mentougou-hflrwl' ||
+            data.source === 'jingkun-hflrwl' ||
+            data.source === 'jingkun-db' ||
+            data.source === 'mentougou-db') &&
           data.historyPending &&
           !(data.emptyDeptSites) &&
           histLen <= poolCount * 2

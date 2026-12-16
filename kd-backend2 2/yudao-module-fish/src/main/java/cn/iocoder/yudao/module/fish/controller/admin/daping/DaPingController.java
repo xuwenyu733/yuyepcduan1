@@ -117,7 +117,15 @@ public class DaPingController {
         resp.setHealthList(daPingMapper.selectPondHealthStatusList(deptIds, workshopId));
         resp.setMortalityStats(daPingMapper.selectMortalityStats(deptIds, workshopId));
         resp.setPrecisionFeeding(daPingMapper.selectPrecisionFeeding(deptIds, workshopId));
-        resp.setGrowthCurve(daPingMapper.selectGrowthCurveList(deptIds, workshopId));
+        // 优先真实打样（有效鱼池、排除 SEED）；库内无有效记录时回退 SEED 演示曲线并标注
+        List<GrowthCurveItemVO> growthCurve = daPingMapper.selectGrowthCurveList(deptIds, workshopId);
+        boolean growthDemo = false;
+        if (growthCurve == null || growthCurve.isEmpty()) {
+            growthCurve = daPingMapper.selectGrowthCurveDemoList();
+            growthDemo = growthCurve != null && !growthCurve.isEmpty();
+        }
+        resp.setGrowthCurve(growthCurve);
+        resp.setGrowthCurveDemo(growthDemo);
         resp.setFeedCoefficient(daPingMapper.selectFeedCoefficient(deptIds, workshopId));
         return success(resp);
     }
@@ -134,7 +142,8 @@ public class DaPingController {
         boolean deviceScene = "device".equals(sceneKey);
         boolean waterScene = "water".equals(sceneKey);
         List<Long> deptIds = deptScopeSupport.resolveDeptIds(deptId);
-        String cacheKey = OVERVIEW_MONITOR_CACHE_PREFIX + sceneKey + ":" + deptScopeSupport.cacheDeptSuffix(deptId);
+        // 缓存后缀必须与实际 SQL 过滤范围一致：勿用「登录部门」而 SQL 却是全站(null)，否则会把全站设备写进 d121 毒化京昆账号
+        String cacheKey = OVERVIEW_MONITOR_CACHE_PREFIX + sceneKey + ":" + deptScopeSupport.cacheScopeSuffix(deptIds);
         try {
             DaPingOverviewMonitorRespVO cached = plusRedisService.selectObj(cacheKey, DaPingOverviewMonitorRespVO.class);
             if (cached != null) {

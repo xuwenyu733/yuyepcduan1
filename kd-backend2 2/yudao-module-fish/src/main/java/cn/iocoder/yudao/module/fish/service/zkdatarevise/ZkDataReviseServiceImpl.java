@@ -18,6 +18,7 @@ import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.vo.ZkPondF
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkdatarevise.ZkDataReviseDO;
 import cn.iocoder.yudao.module.fish.dal.mysql.zkdatarevise.ZkDataReviseMapper;
 import cn.iocoder.yudao.framework.common.biz.system.permission.dto.DeptDataPermissionRespDTO;
+import cn.iocoder.yudao.module.fish.service.FishManagementScope;
 import cn.iocoder.yudao.module.system.api.permission.PermissionApi;
 import jakarta.annotation.Resource;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
@@ -51,6 +52,8 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
     private PermissionApi permissionApi;
     @Resource
     private BaseUserService baseUserService;
+    @Resource
+    private FishManagementScope fishManagementScope;
 
     private final JdbcTemplate jdbc;
 
@@ -209,6 +212,17 @@ public class ZkDataReviseServiceImpl implements ZkDataReviseService {
         if (Boolean.TRUE.equals(scope.getAll())) return;
         Set<Long> departments = new HashSet<>(scope.getDeptIds());
         departments.remove(null);
+        // 基地/车间负责人角色：即使未配 leader_user_id、角色数据范围是「仅本人」，仍按本人部门及下级可见
+        Long ownDeptId = null;
+        try {
+            Object deptObj = baseUserService.byKey(loginUserId.toString(), "deptId");
+            if (deptObj != null && StringUtils.isNotBlank(deptObj.toString()) && !"null".equalsIgnoreCase(deptObj.toString())) {
+                ownDeptId = Long.parseLong(deptObj.toString());
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+        departments.addAll(fishManagementScope.managedDepartmentIds(loginUserId, ownDeptId));
         boolean self = Boolean.TRUE.equals(scope.getSelf());
         if (departments.isEmpty()) {
             if (self) wrapper.eq(ZkDataReviseDO::getUserId, loginUserId);

@@ -70,20 +70,28 @@ const POOL_PROBES = [
   { idx: 3, oxygen: 'do_oxygen_3', temp: 'do_temp_3', sat: 'do_oxyper_3', level: null }
 ]
 
-function buildPools(map, shared) {
+/**
+ * @param {object} map
+ * @param {object} shared
+ * @param {{ poolNamePrefix?: string, maxProbes?: number }} [opts]
+ */
+function buildPools(map, shared, opts = {}) {
+  const poolNamePrefix = opts.poolNamePrefix || '门头沟'
+  const maxProbes = Number(opts.maxProbes) > 0 ? Number(opts.maxProbes) : POOL_PROBES.length
   const pools = []
-  for (const probe of POOL_PROBES) {
+  for (const probe of POOL_PROBES.slice(0, maxProbes)) {
     const oxygen = pickNum(map, [probe.oxygen])
     const temp = pickNum(map, [probe.temp])
     const sat = pickNum(map, [probe.sat])
     const level = probe.level ? pickNum(map, [probe.level]) : null
     // 至少有溶氧或水温才算该池在线
     if (oxygen == null && temp == null) continue
+    const name = `${poolNamePrefix}${probe.idx}#`
     pools.push({
       idx: probe.idx,
       probeNo: probe.idx,
-      name: `门头沟${probe.idx}#`,
-      lake_name: `门头沟${probe.idx}#`,
+      name,
+      lake_name: name,
       lake_do: oxygen,
       lake_temp: temp,
       lake_ph: shared.ph,
@@ -102,15 +110,63 @@ function buildPools(map, shared) {
       exact: true
     })
   }
+  // 仅水位类设备（无溶氧/水温）：仍落 1 口池，保证接入可见
+  if (!pools.length) {
+    const level1 = pickNum(map, ['lel_level_1'])
+    const level2 = pickNum(map, ['lel_level_2'])
+    if (level1 != null || level2 != null) {
+      const name = `${poolNamePrefix}1#`
+      pools.push({
+        idx: 1,
+        probeNo: 1,
+        name,
+        lake_name: name,
+        lake_do: null,
+        lake_temp: null,
+        lake_ph: shared.ph,
+        lake_tubid: shared.turbidity,
+        lake_orp: shared.orp,
+        lake_an: null,
+        lake_co2: shared.co2,
+        lake_alkalin: null,
+        lake_hard: null,
+        lake_nirate: null,
+        lake_tss: null,
+        lake_p: null,
+        lake_n: null,
+        do_saturation: null,
+        water_level: level1 != null ? level1 : level2,
+        exact: true
+      })
+    }
+  }
   return pools
 }
 
 /**
  * @param {{ deviceId: string, asOf?: string, properties: any[] }} latest
+ * @param {{
+ *   site?: string,
+ *   poolNamePrefix?: string,
+ *   poolCodePrefix?: string,
+ *   workshop?: string,
+ *   systemName?: string,
+ *   source?: string,
+ *   rawPayloadId?: string,
+ *   maxProbes?: number
+ * }} [siteOpts]
  */
-function mapToWaterLive(latest) {
+function mapToWaterLive(latest, siteOpts = {}) {
   const props = (latest && latest.properties) || []
   const map = indexByProperty(props)
+  const site = siteOpts.site || '门头沟'
+  const poolNamePrefix = siteOpts.poolNamePrefix || site
+  const poolCodePrefix = siteOpts.poolCodePrefix || (site === '门头沟' ? 'MTG' : 'JK')
+  const workshop = siteOpts.workshop || site
+  const systemName = siteOpts.systemName || `${site}系统`
+  const source = siteOpts.source || (site === '门头沟' ? 'mentougou-hflrwl' : 'jingkun-hflrwl')
+  const rawPayloadId = siteOpts.rawPayloadId || (site === '门头沟' ? 'mentougou' : 'jingkun')
+  const maxProbes = siteOpts.maxProbes
 
   const ph = pickNum(map, ['ph_ph_1'])
   const turbidity = pickNum(map, ['ntu_ntu_1'])
@@ -133,7 +189,7 @@ function mapToWaterLive(latest) {
     return null
   }
 
-  const pools = buildPools(map, { ph, turbidity, orp, co2 })
+  const pools = buildPools(map, { ph, turbidity, orp, co2 }, { poolNamePrefix, maxProbes })
 
   // 总览摘要：分池均值（仅摘要；分池真值在 pools）
   const avgOf = (arr) => {
@@ -184,7 +240,12 @@ function mapToWaterLive(latest) {
   }
 
   return {
-    source: 'mentougou-hflrwl',
+    source,
+    site,
+    workshop,
+    systemName,
+    poolCodePrefix,
+    rawPayloadId,
     deviceId: (latest && latest.deviceId) || '',
     waterAsOf: formatAsOf(maxTs) || (latest && latest.asOf) || '',
     waterAsOfTs: maxTs || 0,

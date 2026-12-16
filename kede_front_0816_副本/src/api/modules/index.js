@@ -92,12 +92,18 @@ modulesHttp.interceptors.response.use(
 
 export const fishApi = {
   health: () => modulesHttp.get('/api/fish/health'),
-  /** 门头沟 IoT 映射后的水质 live */
+  /** 水质 live（默认 site=jingkun；可传 mentougou） */
   getMentougouWaterLive: (params) =>
-    modulesHttp.get('/api/fish/iot/water-live', { params, timeout: 15000 }),
-  /** 门头沟 IoT 历史（BFF 已降采样；默认近 7 天） */
+    modulesHttp.get('/api/fish/iot/water-live', {
+      params: { site: 'jingkun', ...(params || {}) },
+      timeout: 15000
+    }),
+  /** 水质历史（BFF 已降采样；默认近 7 天 / 鲸鲲） */
   getMentougouWaterHistory: (params) =>
-    modulesHttp.get('/api/fish/iot/water-history', { params, timeout: 60000 }),
+    modulesHttp.get('/api/fish/iot/water-history', {
+      params: { site: 'jingkun', ...(params || {}) },
+      timeout: 60000
+    }),
   getMentougouLatest: (params) =>
     modulesHttp.get('/api/fish/iot/latest', { params, timeout: 15000 }),
   get: (url, config) => modulesHttp.get(`/api/fish${url}`, config),

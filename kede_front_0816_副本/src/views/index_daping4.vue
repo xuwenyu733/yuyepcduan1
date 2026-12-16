@@ -724,7 +724,7 @@
 
 <script>
 import { fetchMissionPlanOpenTasks, fetchMissionPlanTodayTimelineEvents, buildDashboardTaskBoard, syncModuleAiAlarmsToMission } from '@/utils/alarmTaskBridge';
-import { loadSharedSiteOptions, isRowInUserSiteScope, isAlarmInUserSiteScope, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
+import { loadSharedSiteOptions, isRowInUserSiteScope, SITE_OPTIONS_CHANGED_EVENT } from '@/utils/siteOptions';
 import { USER_SCOPE_CHANGED_EVENT } from '@/utils/deptScope';
 import {
   fetchUnifiedHealthList,
@@ -883,7 +883,8 @@ export default {
       return base.filter(alert => this.matchesSiteScope(alert.message || alert.title || ''));
     },
     scopedEquipmentStatus() {
-      const base = (this.allEquipmentStatus || []).filter((item) => isAlarmInUserSiteScope(item, this.siteOptions));
+      // 监控接口已按 deptId 过滤；勿再用 isAlarmInUserSiteScope 二次白名单（未就绪/名称不一致会整卡滤空）
+      const base = this.allEquipmentStatus || [];
       if (!this.hasSiteScope) return base;
       return base.filter(item => this.matchesSiteScope(item.workshop || item.name || ''));
     },
@@ -937,6 +938,7 @@ export default {
     growthLatestLabel() {
       const list = this.growthCurveData || [];
       if (!list.length) return '暂无真实生长记录';
+      if (this.overview && this.overview.growthCurveDemo) return '演示数据（无有效打样记录）';
       const last = list[list.length - 1];
       const day = last.dayKey || last.month || '';
       return day ? `最近记录增重（${day}）` : '最近记录增重';

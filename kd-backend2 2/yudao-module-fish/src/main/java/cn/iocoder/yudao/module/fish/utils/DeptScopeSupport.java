@@ -152,6 +152,35 @@ public class DeptScopeSupport {
         return isLoginUserPlatformUnscopedAdmin() ? "all" : "denied";
     }
 
+    /**
+     * 按「实际 resolve 后的 deptIds」生成缓存后缀，与 SQL AND dept_id IN (...) 对齐。
+     * null → all；拒绝哨兵 → denied；否则 d{id} 或多部门排序拼接。
+     */
+    public String cacheScopeSuffix(List<Long> deptIds) {
+        if (deptIds == null) {
+            return "all";
+        }
+        if (isDeniedScope(deptIds)) {
+            return "denied";
+        }
+        if (deptIds.isEmpty()) {
+            return "empty";
+        }
+        if (deptIds.size() == 1) {
+            return "d" + deptIds.get(0);
+        }
+        List<Long> sorted = new ArrayList<>(deptIds);
+        Collections.sort(sorted);
+        StringBuilder sb = new StringBuilder("d");
+        for (int i = 0; i < sorted.size(); i++) {
+            if (i > 0) {
+                sb.append('_');
+            }
+            sb.append(sorted.get(i));
+        }
+        return sb.toString();
+    }
+
     public boolean isLoginUserPlatformUnscopedAdmin() {
         Long userId = SecurityFrameworkUtils.getLoginUserId();
         if (userId == null) {

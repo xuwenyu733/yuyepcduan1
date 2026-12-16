@@ -217,7 +217,7 @@ export async function fetchOverviewMonitor(force = false, options = {}) {
           fromApi = fromApi || normalizeMonitor(null)
           fromApi.waterRealtime = iotRows
           if (iot.data.waterAsOf) fromApi.waterAsOf = iot.data.waterAsOf
-          fromApi.waterSource = iot.data.source || 'mentougou-hflrwl'
+          fromApi.waterSource = iot.data.source || 'jingkun-db'
         }
       }
     } catch (eIot) {

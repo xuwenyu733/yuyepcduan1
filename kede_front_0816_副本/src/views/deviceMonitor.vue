@@ -241,10 +241,19 @@ export default {
       return cells;
     },
     workshop_list() {
-      return pickWorkshopOptionLabels(this.sharedSiteOptions);
+      // 生产记录车间 ∪ 本页设备车间，避免「跑道池车间」下拉与库内「车间1」对不上、一筛就空
+      const fromSite = pickWorkshopOptionLabels(this.sharedSiteOptions);
+      const fromDevices = [...new Set((this.devices || []).map((d) => String(d.workshop || '').trim()).filter(Boolean))];
+      return [...new Set([].concat(fromSite, fromDevices))];
     },
     system_list() {
-      return pickSystemOptionLabels(this.sharedSiteOptions, this.filter_workshop);
+      const fromSite = pickSystemOptionLabels(this.sharedSiteOptions, this.filter_workshop);
+      let list = this.devices || [];
+      if (this.filter_workshop) {
+        list = list.filter((d) => workshopsEqual(d.workshop, this.filter_workshop));
+      }
+      const fromDevices = [...new Set(list.map((d) => String(d.system || '').trim()).filter(Boolean))];
+      return [...new Set([].concat(fromSite, fromDevices))];
     },
     module_list() {
       let list = this.devices;
@@ -670,15 +679,16 @@ export default {
       if (deptId == null) return isPlatformUnscopedAdmin()
       const opts = this.sharedSiteOptions
       const wsOpts = (opts && opts.workshopOptions) || []
-      if (!wsOpts.length) return false
       const ws = String((row && (row.workshop || row.workshopName)) || '').trim()
       if (!ws) return true
-      return wsOpts.some((o) =>
+      if (wsOpts.some((o) =>
         workshopsEqual(o.label, ws) ||
         workshopsEqual(o.value, ws) ||
         String(o.label) === ws ||
         String(o.value) === ws
-      )
+      )) return true
+      // 本页设备已出现的车间视为可见（与 workshop_list 同源）
+      return (this.devices || []).some((d) => workshopsEqual(d.workshop, ws))
     },
     /** 面板轻量规范化：保留设备名，避免全员收成「4号池(...)」 */
     normPanel(row) {
@@ -690,23 +700,29 @@ export default {
         name: row.name || row.device || row.pool || ''
       })
     },
-    /** 部门用户：必须落在共享车间/系统白名单内；筛选项未就绪时宁可空也不串部门 */
+    /**
+     * 部门用户设备可见性：
+     * getDeviceMonitorLive 已按 deptId 过滤；勿再用生产记录车间白名单二次硬拒
+     * （京昆库内曾出现「车间1」而白名单是「跑道池车间」，会把关键参数整表滤空）。
+     */
     inUserDeptScope(row) {
       if (isUserDeptScopeDenied()) return false
       const deptId = resolveCurrentUserDeptId()
+      if (deptId == null) return isPlatformUnscopedAdmin()
+      if (!row) return false
       const opts = this.sharedSiteOptions
+      if (isRowInUserSiteScope(row, opts)) return true
+      const ws = String((row.workshopName || row.workshop || '') || '').trim()
+      const sys = String((row.pondSystemName || row.systemName || row.system || '') || '').trim()
+      // 白名单未就绪：放行（接口已隔离部门）
       const hasScope = !!(opts && (
         (opts.workshopOptions || []).length ||
         (opts.systemOptions || []).length ||
         (opts.pondOptions || []).length
       ))
-      if (deptId != null && !hasScope) {
-        // 有归属部门但白名单未到：仅放行完全无车间/系统标注的行（接口可能暂无字段）
-        const ws = row && (row.workshopName || row.workshop || '')
-        const sys = row && (row.pondSystemName || row.systemName || row.system || '')
-        return !String(ws || '').trim() && !String(sys || '').trim()
-      }
-      return isRowInUserSiteScope(row, opts)
+      if (!hasScope) return true
+      // 车间名不在生产记录白名单时仍放行本页设备行（筛选下拉已并入设备车间）
+      return !!(ws || sys || row.name)
     },
     /** 仅平台超管无部门时允许演示种子；普通空部门账号禁止 */
     allowDemoPanelFallback() {

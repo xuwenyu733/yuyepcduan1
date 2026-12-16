@@ -6,14 +6,18 @@ import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.common.util.obj.CommonUtil;
 import cn.iocoder.yudao.framework.datapermission.core.annotation.DataPermission;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkfishproofing.ZkFishProofingDO;
 import cn.iocoder.yudao.module.fish.service.zkbiologycapital.ZkBiologyCapitalService;
 import cn.iocoder.yudao.module.fish.service.zkfishoperationlog.ZkFishOperationLogService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import jakarta.annotation.Resource;
 import org.springframework.validation.annotation.Validated;
 
+import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -34,6 +38,7 @@ import static cn.iocoder.yudao.module.fish.enums.ErrorCodeConstants.*;
  */
 @Service
 @Validated
+@Slf4j
 public class ZkFeedingLogServiceImpl implements ZkFeedingLogService {
 
     @Resource
@@ -42,6 +47,12 @@ public class ZkFeedingLogServiceImpl implements ZkFeedingLogService {
     private ZkBiologyCapitalService zkBiologyCapitalService;
     @Resource
     private ZkFishOperationLogService zkFishOperationLogService;
+
+    private final JdbcTemplate jdbc;
+
+    public ZkFeedingLogServiceImpl(DataSource dataSource) {
+        this.jdbc = new JdbcTemplate(dataSource);
+    }
 
     @Override
     public ZkFeedingLogDO createZkFeedingLog(ZkFeedingLogCreateReqVO createReqVO) {
@@ -144,12 +155,45 @@ public class ZkFeedingLogServiceImpl implements ZkFeedingLogService {
 
     @Override
     public PageResult<ZkFeedingLogDO> getZkFeedingLogPage(ZkFeedingLogPageReqVO pageReqVO) {
+        healFeedingLogAnomalies();
         return zkFeedingLogMapper.selectPage(pageReqVO);
     }
 
     @Override
     public List<ZkFeedingLogDO> getZkFeedingLogList(ZkFeedingLogExportReqVO exportReqVO) {
+        healFeedingLogAnomalies();
         return zkFeedingLogMapper.selectList(exportReqVO);
+    }
+
+    /**
+     * 投喂异常自愈：
+     * 1) 单价×数量与成本不一致时回填成本；
+     * 2) 挂在已删除/不存在鱼池上的投喂记录软删，避免污染列表与统计。
+     */
+    private void healFeedingLogAnomalies() {
+        Long tenantId = TenantContextHolder.getTenantId();
+        if (tenantId == null) return;
+        try {
+            int costFixed = jdbc.update(
+                    "UPDATE zk_feeding_log " +
+                            "SET feeding_cost = ROUND(feed_count * feeding_price, 2) " +
+                            "WHERE tenant_id = ? AND deleted = b'0' " +
+                            "  AND feed_count IS NOT NULL AND feeding_price IS NOT NULL " +
+                            "  AND ABS(IFNULL(feeding_cost, 0) - feed_count * feeding_price) > 0.01",
+                    tenantId);
+            int orphanSoftDeleted = jdbc.update(
+                    "UPDATE zk_feeding_log f " +
+                            "LEFT JOIN zk_pond p ON p.id = f.pond_id AND p.tenant_id <=> f.tenant_id AND p.deleted = b'0' " +
+                            "SET f.deleted = b'1' " +
+                            "WHERE f.tenant_id = ? AND f.deleted = b'0' " +
+                            "  AND (f.pond_id IS NULL OR f.pond_id <= 0 OR p.id IS NULL)",
+                    tenantId);
+            if (costFixed > 0 || orphanSoftDeleted > 0) {
+                log.info("[ZkFeedingLog] heal anomalies costFixed={} orphanSoftDeleted={}", costFixed, orphanSoftDeleted);
+            }
+        } catch (Exception e) {
+            log.debug("[ZkFeedingLog] healFeedingLogAnomalies skipped: {}", e.getMessage());
+        }
     }
 
     @Override
