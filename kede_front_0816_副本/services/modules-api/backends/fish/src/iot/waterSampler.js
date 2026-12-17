@@ -5,6 +5,7 @@
  */
 const { getLatest, DEVICE_ID } = require('./hflrwlClient')
 const { persistFromLatest } = require('./waterDb')
+const { persistProps: persistTwinProps } = require('./twinDeviceDb')
 const { parseDeviceIds, jingkunSiteOptsForDevice } = require('./jingkunDevices')
 
 const INTERVAL_MS = Math.max(
@@ -27,6 +28,13 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000
 
 async function sampleMentougou({ writeHistory = true } = {}) {
   const latest = await getLatest(DEVICE_ID)
+  // 3D 数字孪生：把现场网关的数值/开关量落库（test_table_twin_device_realtime），供 /api/telemetry 只读库
+  let twinSaved = 0
+  try {
+    twinSaved = (await persistTwinProps(latest)).saved
+  } catch (e) {
+    console.warn('[fish/iot/sampler] twinDevice 落库失败:', (e && e.message) || e)
+  }
   const { live, saved } = await persistFromLatest(latest, {
     writeHistory,
     siteOpts: {
@@ -39,7 +47,7 @@ async function sampleMentougou({ writeHistory = true } = {}) {
       rawPayloadId: 'mentougou'
     }
   })
-  return { live, saved }
+  return { live, saved, twinSaved }
 }
 
 async function sampleJingkun({ writeHistory = true } = {}) {
@@ -94,7 +102,7 @@ async function sampleOnce({ writeHistory = true, force = false } = {}) {
         .filter((r) => r.ok)
         .reduce((n, r) => n + (Number(r.saved) || 0), 0)
       console.log(
-        `[fish/iot/sampler] ok mtg_saved=${mentougou.saved && mentougou.saved.saved} jk_pmis_saved=${jkSaved} asOf=${mentougou.live && mentougou.live.waterAsOf} tick=${tickCount}`
+        `[fish/iot/sampler] ok mtg_saved=${mentougou.saved && mentougou.saved.saved} twin_saved=${mentougou.twinSaved || 0} jk_pmis_saved=${jkSaved} asOf=${mentougou.live && mentougou.live.waterAsOf} tick=${tickCount}`
       )
     }
     return { ok: true, mentougou, jingkun }

@@ -77,6 +77,10 @@ app.use('/api/flavor', createFlavorApp())
 app.use('/api/threshold', createThresholdApp())
 app.use('/api/experiment', createExperimentApp())
 
+// 3D 数字孪生默认数据地址（3D 项目默认轮询 /api/telemetry）；与 /api/fish/telemetry3d 同一份实现
+const twinTelemetryRouter = require(path.join(fishDir, 'routes', 'twinTelemetry.js'))
+app.use('/api/telemetry', twinTelemetryRouter)
+
 app.use((err, req, res, next) => {
   console.error('[modules-api]', err && err.stack ? err.stack : err)
   if (res.headersSent) return next(err)

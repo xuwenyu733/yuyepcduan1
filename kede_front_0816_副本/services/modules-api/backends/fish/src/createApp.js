@@ -13,6 +13,7 @@ const archiveRouter = require('./routes/archive')
 const systemRouter = require('./routes/system')
 const alarmsRouter = require('./routes/alarms')
 const iotRouter = require('./routes/iot')
+const twinTelemetryRouter = require('./routes/twinTelemetry')
 
 /**
  * 可挂载路由（不含 listen / WebSocket）。
@@ -39,6 +40,9 @@ function createApp() {
 
   // 门头沟 IoT：水质页 / 大屏直拉，不经鱼病 JWT（上游自有 token）
   router.use('/iot', iotRouter)
+
+  // 3D 数字孪生遥测快照（只读 datong 实时水质表），供独立 3D 项目轮询
+  router.use('/telemetry3d', twinTelemetryRouter)
 
   router.get(
     '/meta',
