@@ -962,7 +962,7 @@ export default {
         if (!this._isDestroyed) this.initCharts();
       });
     }
-    this.loadAllDashboardData();
+    this.loadAllDashboardData(true);
     this._dashTimer = setInterval(() => {
       if (!this._isDestroyed && !document.hidden) this.loadAllDashboardData();
     }, 30000);
@@ -1095,9 +1095,12 @@ export default {
       if (snap.taskBoard) this.taskBoard = snap.taskBoard;
       if (snap.waterQualityRealtime) this.waterQualityRealtime = snap.waterQualityRealtime;
       this.waterQualityPoolName = '全厂';
-      if (snap.energyData) this.energyData = snap.energyData;
-      if (snap.growthCurveData) this.growthCurveData = snap.growthCurveData;
-      if (snap.totalEnergyCost != null) this.totalEnergyCost = snap.totalEnergyCost;
+      // 空数组也是 truthy，勿用空快照盖住后续接口结果
+      if (Array.isArray(snap.energyData) && snap.energyData.length) this.energyData = snap.energyData;
+      if (Array.isArray(snap.growthCurveData) && snap.growthCurveData.length) this.growthCurveData = snap.growthCurveData;
+      if (snap.totalEnergyCost != null && snap.totalEnergyCost !== '' && snap.totalEnergyCost !== '-') {
+        this.totalEnergyCost = snap.totalEnergyCost;
+      }
       if (snap.dataLoaded) this.dataLoaded = Object.assign({}, this.dataLoaded, snap.dataLoaded);
     },
     persistDashboardSnapshot() {
@@ -1372,7 +1375,8 @@ export default {
         if (list.length) {
           this.medicationRecords = list.map(m => ({
             symptom: this.plainText(m.controlTitle || m.controlContent || '未记录'),
-            time: m.createTime ? this.formatDateTime(m.createTime) : '-',
+            // createTime=0（1970）在 JS 里是假值，不能用 if (createTime)
+            time: this.formatMedicineTime(m.createTime),
             drug: this.plainText(m.medicineName || '-'),
             pond: this.siteDisplayName(m.pondName || '-')
           }));
@@ -1605,10 +1609,15 @@ export default {
     },
     async loadEnergyCost(force = false) {
       try {
-        const mon = await fetchOverviewMonitor(!!force);
-        this.energyNote = (mon && mon.energyNote) || '';
+        // 走 device 场景：跳过水质长查询，避免全量 monitor 超时后能耗被空兜底盖掉
+        let mon = await fetchOverviewMonitor(!!force, { scene: 'device', timeoutMs: 20000 });
         let list = (mon && mon.energy && mon.energy.length) ? mon.energy.slice() : [];
-        // 接口无真实分部门能耗时保持空态，禁止用 DEMO 总和冒充「已对齐」
+        if (!list.length) {
+          mon = await fetchOverviewMonitor(!!force, { scene: 'all', timeoutMs: 45000 });
+          list = (mon && mon.energy && mon.energy.length) ? mon.energy.slice() : [];
+        }
+        this.energyNote = (mon && mon.energyNote) || '';
+        // 接口无真实能耗时保持空态，禁止用 DEMO 总和冒充「已对齐」
         if (!list.length) {
           this.energyData = [];
           this.totalEnergyCost = '-';
@@ -1648,10 +1657,19 @@ export default {
       return null;
     },
     formatDateTime(val) {
-      if (!val) return '-';
+      if (val == null || val === '') return '-';
       const d = new Date(val);
+      if (isNaN(d.getTime())) return '-';
       const pad = n => String(n).padStart(2, '0');
       return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    },
+    /** 用药时间：兼容 epoch 0 / 缺字段；1970 占位视为无效 */
+    formatMedicineTime(val) {
+      if (val == null || val === '') return '-';
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return '-';
+      if (d.getFullYear() < 2000) return '-';
+      return this.formatDateTime(d);
     },
     /*
      * ===== 水质阈值辅助方法 =====
