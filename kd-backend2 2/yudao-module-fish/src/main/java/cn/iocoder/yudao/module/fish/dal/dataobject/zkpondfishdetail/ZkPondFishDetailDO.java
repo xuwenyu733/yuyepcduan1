@@ -89,8 +89,10 @@ public class ZkPondFishDetailDO extends BaseDO {
     private String fid;
 
     private String pondScale; // 存塘规格
-    private Integer historyFishNum; // 历史鱼数
-    private Integer currFishNum; // 现在鱼数
+    private Integer historyFishNum; // 历史鱼数（操作前存塘；有盘点时通常=盘点存鱼量）
+    private Integer currFishNum; // 现在鱼数（操作后存塘）
+    /** 当日盘点存鱼量（权威真实值；含明细外变动。死亡场景一般为当日操作前盘点数） */
+    private Integer inventoryFishNum;
     private String fishSpec; // 鱼苗规格
     private BigDecimal salePrice; // 销售价格
     private BigDecimal saleWeight; // 销售重量 分池场景中，可以作为原池历史重量存储

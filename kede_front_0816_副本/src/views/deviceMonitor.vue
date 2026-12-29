@@ -702,27 +702,17 @@ export default {
     },
     /**
      * 部门用户设备可见性：
-     * getDeviceMonitorLive 已按 deptId 过滤；勿再用生产记录车间白名单二次硬拒
-     * （京昆库内曾出现「车间1」而白名单是「跑道池车间」，会把关键参数整表滤空）。
+     * getDeviceMonitorLive / getOverviewMonitor 已按 deptId 过滤；
+     * 禁止再用生产记录车间白名单二次硬拒（京昆「车间1」≠「跑道池车间」会把关键参数整表滤空）。
+     * 有归属部门时：接口返回的设备行一律可见；仅无部门普通账号拒绝。
      */
     inUserDeptScope(row) {
       if (isUserDeptScopeDenied()) return false
       const deptId = resolveCurrentUserDeptId()
       if (deptId == null) return isPlatformUnscopedAdmin()
       if (!row) return false
-      const opts = this.sharedSiteOptions
-      if (isRowInUserSiteScope(row, opts)) return true
-      const ws = String((row.workshopName || row.workshop || '') || '').trim()
-      const sys = String((row.pondSystemName || row.systemName || row.system || '') || '').trim()
-      // 白名单未就绪：放行（接口已隔离部门）
-      const hasScope = !!(opts && (
-        (opts.workshopOptions || []).length ||
-        (opts.systemOptions || []).length ||
-        (opts.pondOptions || []).length
-      ))
-      if (!hasScope) return true
-      // 车间名不在生产记录白名单时仍放行本页设备行（筛选下拉已并入设备车间）
-      return !!(ws || sys || row.name)
+      // 部门用户：监控接口已隔离，直接放行（筛选下拉仍可按车间/系统缩小）
+      return true
     },
     /** 仅平台超管无部门时允许演示种子；普通空部门账号禁止 */
     allowDemoPanelFallback() {

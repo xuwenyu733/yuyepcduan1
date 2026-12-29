@@ -69,6 +69,7 @@
           type="datetime"
           value-format="timestamp"
           placeholder="选择时间"
+          :picker-options="createTimePickerOptions"
         />
       </el-form-item>
       <el-form-item label="统计人" prop="userId">
@@ -146,7 +147,24 @@ export default {
       form: {},
       rules: {
         fishNum: [{ required: true, message: '死亡数量不能为空', trigger: 'blur' }],
-        createTime: [{ required: true, message: '时间不能为空', trigger: 'change' }],
+        createTime: [
+          { required: true, message: '时间不能为空', trigger: 'change' },
+          {
+            validator: (rule, value, callback) => {
+              if (value == null || value === '') return callback()
+              const ts = Number(value)
+              if (!Number.isFinite(ts)) return callback()
+              const endToday = new Date()
+              endToday.setHours(23, 59, 59, 999)
+              if (ts > endToday.getTime()) {
+                callback(new Error('不能录入未来日期，避免存塘对账混乱'))
+              } else {
+                callback()
+              }
+            },
+            trigger: ['change', 'blur']
+          }
+        ],
         batchNumber: [{
           validator: (rule, value, callback) => {
             if (value === null || value === undefined || String(value).trim() === '') {
@@ -159,6 +177,14 @@ export default {
         }],
         pondId: [{ required: true, message: '存塘不能为空', trigger: 'change' }]
       },
+      /** 禁止选未来日期（录入未来日期会打乱盘点/死亡链） */
+      createTimePickerOptions: {
+        disabledDate(time) {
+          const end = new Date()
+          end.setHours(23, 59, 59, 999)
+          return time.getTime() > end.getTime()
+        }
+      },
       optionsReady: false
     }
   },
@@ -166,11 +192,13 @@ export default {
     'form.fishNum'(newV) {
       if (!newV) return
       if (this.form.pondId) {
-        const newNum = parseInt(this.form.historyFishNum, 10) - parseInt(newV, 10)
+        const base = parseInt(this.form.inventoryFishNum != null ? this.form.inventoryFishNum : this.form.historyFishNum, 10)
+        const newNum = base - parseInt(newV, 10)
         if (newNum < 0) {
           this.$modal.msgWarning('存塘鱼数不能小于0！')
           this.form.fishNum = 0
         } else {
+          this.form.historyFishNum = base
           this.form.currFishNum = newNum
           if (this.editType == 2) {
             this.form.differenceData = newV - this.form.originData
@@ -273,6 +301,7 @@ export default {
         createTime: new Date().getTime(),
         pondScale: undefined,
         historyFishNum: undefined,
+        inventoryFishNum: undefined,
         currFishNum: undefined,
         fishSpec: '',
         supplier: undefined,
@@ -473,6 +502,7 @@ export default {
       this.form.pondNum = item.pondNum
       this.form.pondScale = item.pondScale
       this.form.historyFishNum = item.fishNum
+      this.form.inventoryFishNum = item.fishNum
       this.form.pondId = item.id
       this.form.userName = item.userName
       this.form.userId = item.userId

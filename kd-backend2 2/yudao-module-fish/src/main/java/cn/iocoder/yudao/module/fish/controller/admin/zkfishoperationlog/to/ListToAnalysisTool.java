@@ -384,16 +384,20 @@ public class ListToAnalysisTool {
         }
 
         // 5. 加载每日各类明细变动：用于推算历史某日结束时的批次存量 + 每日真实死亡量
+        // 含补苗盘点调增(2)/盘点调减(-4)，否则明细外变动无法对上真实「当日存鱼量」
         List<Map<String, Object>> dailyMovements = jdbc.queryForList(
                 "SELECT pond_id, DATE_FORMAT(create_time, '%Y-%m-%d') AS d_day, " +
                         "SUM(CASE WHEN add_type = '-2' THEN IFNULL(fish_num, 0) ELSE 0 END) AS dead_num, " +
                         "SUM(CASE WHEN add_type = '1' THEN IFNULL(fish_num, 0) ELSE 0 END) AS push_num, " +
+                        "SUM(CASE WHEN add_type = '2' THEN IFNULL(fish_num, 0) ELSE 0 END) AS adjust_up_num, " +
                         "SUM(CASE WHEN add_type = '-1' THEN IFNULL(fish_num, 0) ELSE 0 END) AS sale_num, " +
+                        "SUM(CASE WHEN add_type = '-4' THEN IFNULL(fish_num, 0) ELSE 0 END) AS adjust_down_num, " +
                         "SUM(CASE WHEN add_type = '-3' AND (target_pond_id IS NULL OR target_pond_id <> pond_id) THEN IFNULL(fish_num, 0) ELSE 0 END) AS split_out_num, " +
                         "MAX(CASE WHEN add_type = '-2' THEN fish_spec ELSE NULL END) AS dead_spec, " +
                         "MAX(CASE WHEN add_type = '-2' THEN fish_types ELSE NULL END) AS dead_types, " +
                         "MAX(CASE WHEN add_type = '-2' THEN product_no ELSE NULL END) AS dead_product_no, " +
-                        "MAX(CASE WHEN add_type = '-2' THEN batch_number ELSE NULL END) AS dead_batch " +
+                        "MAX(CASE WHEN add_type = '-2' THEN batch_number ELSE NULL END) AS dead_batch, " +
+                        "MAX(CASE WHEN add_type = '-2' THEN inventory_fish_num ELSE NULL END) AS inventory_num " +
                         "FROM zk_pond_fish_detail " +
                         "WHERE tenant_id=? AND deleted = b'0' AND pond_id IS NOT NULL AND create_time IS NOT NULL " +
                         "GROUP BY pond_id, DATE_FORMAT(create_time, '%Y-%m-%d')", tenantId
@@ -413,6 +417,8 @@ public class ListToAnalysisTool {
         Map<Long, TreeMap<String, long[]>> pondDayDelta = new HashMap<>();
         Map<Long, Long> pondTotalPushFromDetail = new HashMap<>();
         Map<String, Map<String, Object>> deathMetaByPondDay = new HashMap<>();
+        // 权威盘点：pondId_day -> 当日盘点存鱼量（操作前）
+        Map<String, Long> inventoryByPondDay = new HashMap<>();
 
         for (Map<String, Object> m : dailyMovements) {
             Long pid = ((Number) m.get("pond_id")).longValue();
@@ -420,15 +426,21 @@ public class ListToAnalysisTool {
             if (day.isEmpty()) continue;
             long dead = toLongVal(m.get("dead_num"));
             long push = toLongVal(m.get("push_num"));
+            long adjustUp = toLongVal(m.get("adjust_up_num"));
             long sale = toLongVal(m.get("sale_num"));
+            long adjustDown = toLongVal(m.get("adjust_down_num"));
             long splitOut = toLongVal(m.get("split_out_num"));
+            long inventory = toLongVal(m.get("inventory_num"));
             if (push > 0) {
                 pondTotalPushFromDetail.merge(pid, push, Long::sum);
+            }
+            if (inventory > 0) {
+                inventoryByPondDay.put(pid + "_" + day, inventory);
             }
             long[] arr = pondDayDelta.computeIfAbsent(pid, k -> new TreeMap<>())
                     .computeIfAbsent(day, k -> new long[]{0L, 0L});
             arr[0] += dead;
-            arr[1] += (push - dead - sale - splitOut);
+            arr[1] += (push + adjustUp - dead - sale - adjustDown - splitOut);
             if (dead > 0) {
                 deathMetaByPondDay.put(pid + "_" + day, m);
             }
@@ -468,7 +480,8 @@ public class ListToAnalysisTool {
             long dayDead = toLongVal(meta.get("dead_num"));
             long cumDead = sumDeadUpTo(pondDayDelta.get(pid), day);
             long pushNum = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
-            long currStock = resolveStockAtEndOfDay(pInfo, pondDayDelta.get(pid), day);
+            long currStock = resolveStockAtEndOfDay(pInfo, pondDayDelta.get(pid), day,
+                    inventoryByPondDay.get(pid + "_" + day), dayDead);
             BigDecimal[] rates = calcRates(dayDead, cumDead, currStock);
 
             String batchNo = firstNonBlank(
@@ -539,7 +552,8 @@ public class ListToAnalysisTool {
             long expectedDayDead = (tm != null && tm.containsKey(day)) ? tm.get(day)[0] : 0L;
             long expectedCumDead = sumDeadUpTo(tm, day);
             long expectedPush = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
-            long expectedCurr = resolveStockAtEndOfDay(pInfo, tm, day);
+            long expectedCurr = resolveStockAtEndOfDay(pInfo, tm, day,
+                    inventoryByPondDay.get(pid + "_" + day), expectedDayDead);
 
             String curBatch = Objects.toString(row.get("batch_number"), null);
             String expectedBatch = firstNonBlank(
@@ -620,18 +634,30 @@ public class ListToAnalysisTool {
         return pfPush > 0 ? pfPush : dPush;
     }
 
-    private static long resolveStockAtEndOfDay(Map<String, Object> pInfo, TreeMap<String, long[]> tm, String day) {
-        long currentStock = toLongVal(pInfo.get("curr_pond_fish_num"));
-        if (tm == null || day == null) return Math.max(0L, currentStock);
-        long netAfter = 0L;
-        for (Map.Entry<String, long[]> e : tm.tailMap(day, false).entrySet()) {
-            netAfter += e.getValue()[1];
+    /**
+     * 当日结束后存量。
+     * 优先用盘点存鱼量：curr = inventory - dayDead（真实「当日存鱼量」含明细外变动，不能只靠累减）。
+     * 否则按明细净变动正向累计（含补苗调增/盘点调减）。
+     */
+    private static long resolveStockAtEndOfDay(Map<String, Object> pInfo, TreeMap<String, long[]> tm, String day,
+                                              Long inventoryFishNum, long dayDead) {
+        if (inventoryFishNum != null && inventoryFishNum > 0) {
+            return Math.max(0L, inventoryFishNum - Math.max(0L, dayDead));
         }
-        // 若当前池已清塘为 0，则仅当该日之后确实发生过卖出/分出/死亡时回推历史存量；否则保持 0
-        if (currentStock <= 0 && netAfter == 0L) {
-            return 0L;
+        if (tm != null && day != null && !tm.isEmpty()) {
+            long forward = 0L;
+            for (Map.Entry<String, long[]> e : tm.headMap(day, true).entrySet()) {
+                forward += e.getValue()[1];
+            }
+            if (forward > 0) {
+                return forward;
+            }
+            long pushFallback = toLongVal(pInfo.get("pf_push_num"));
+            if (pushFallback > 0) {
+                return Math.max(0L, pushFallback - sumDeadUpTo(tm, day));
+            }
         }
-        return Math.max(0L, currentStock - netAfter);
+        return Math.max(0L, toLongVal(pInfo.get("curr_pond_fish_num")));
     }
 
     private static BigDecimal[] calcRates(long dayDead, long cumDead, long currStock) {

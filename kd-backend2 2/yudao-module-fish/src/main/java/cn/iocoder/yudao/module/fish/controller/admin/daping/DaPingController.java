@@ -783,7 +783,8 @@ public class DaPingController {
     }
 
     /**
-     * 存量分布大屏：对普通员工开放查看（关闭部门数据权限过滤）。
+     * 存量分布大屏：对普通员工开放查看（关闭框架 data_permission，改走 DeptScopeSupport）。
+     * 必须按部门过滤投放明细，否则京昆账号会串到苏家屯/门头沟等批次。
      * 空数据返回空列表，避免前端误判为 403 加载失败。
      */
     @GetMapping("/getFishBatch")
@@ -793,8 +794,21 @@ public class DaPingController {
     public CommonResult<List<FishTree>> getFishBatch(@RequestParam(value = "deptId", required = false) String deptId) {
         System.out.println("基地id=============>"+deptId);
         try {
-            // 1. 获取投放记录 ==> tree2 origin data
+            Long reqDeptId = null;
+            if (StringUtils.isNotBlank(deptId)) {
+                try {
+                    reqDeptId = Long.parseLong(deptId.trim());
+                } catch (NumberFormatException ignore) {
+                    reqDeptId = null;
+                }
+            }
+            List<Long> deptIds = deptScopeSupport.resolveDeptIds(reqDeptId);
+            if (deptScopeSupport.isDeniedScope(deptIds)) {
+                return success(Collections.emptyList());
+            }
+            // 1. 获取投放记录 ==> tree2 origin data（按部门收窄）
             List<ZkPondFishDetailDO> recentDayList = zkPondFishDetailService.getRecentDayList(PondFishDetailAddTypeEnum.ADD.getAddType());
+            recentDayList = filterPushDetailsByDept(recentDayList, deptIds);
             if (EasyListUtil.isEmpty(recentDayList)) {
                 return success(Collections.emptyList());
             }
@@ -829,9 +843,9 @@ public class DaPingController {
             fishDetail2Node.handleSplitByTrees(3, roots);
             System.out.println(String.format("getFishBatch 9==================>roots:%s", JSON.toJSONString(roots)));
             fishDetail2Node.normalEnhancer4TreeNodes(roots); // 节点信息汇总，son node向root汇总
-            // 5. 指标上升or下降（缓存失败不影响主流程）
+            // 5. 指标上升or下降（缓存失败不影响主流程）；缓存按部门隔离
             try {
-                handleUpOrDown(roots);
+                handleUpOrDown(roots, deptScopeSupport.cacheScopeSuffix(deptIds));
             } catch (Exception e) {
                 System.out.println("getFishBatch handleUpOrDown skip: " + e.getMessage());
             }
@@ -844,12 +858,65 @@ public class DaPingController {
         }
     }
 
+    /**
+     * 投放明细按部门隔离：优先 detail.dept_id；缺失时回落鱼池 dept_id。
+     * deptIds == null 表示平台超管全站，不过滤。
+     */
+    private List<ZkPondFishDetailDO> filterPushDetailsByDept(List<ZkPondFishDetailDO> list, List<Long> deptIds) {
+        if (list == null || list.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (deptIds == null) {
+            return list;
+        }
+        if (deptIds.isEmpty() || deptScopeSupport.isDeniedScope(deptIds)) {
+            return Collections.emptyList();
+        }
+        Set<Long> allow = new HashSet<>(deptIds);
+        Set<Long> missingPondIds = list.stream()
+                .filter(d -> d != null && (d.getDeptId() == null || d.getDeptId() <= 0) && d.getPondId() != null)
+                .map(ZkPondFishDetailDO::getPondId)
+                .collect(Collectors.toSet());
+        Map<Long, Long> pondDeptMap = Collections.emptyMap();
+        if (!missingPondIds.isEmpty()) {
+            try {
+                List<Map<String, Object>> rows = daPingMapper.selectPondDeptIds(new ArrayList<>(missingPondIds));
+                if (rows != null && !rows.isEmpty()) {
+                    pondDeptMap = new HashMap<>();
+                    for (Map<String, Object> row : rows) {
+                        if (row == null) continue;
+                        Object pid = row.get("id") != null ? row.get("id") : row.get("ID");
+                        Object did = row.get("deptId") != null ? row.get("deptId") : row.get("dept_id");
+                        if (pid == null || did == null) continue;
+                        pondDeptMap.put(((Number) pid).longValue(), ((Number) did).longValue());
+                    }
+                }
+            } catch (Exception ex) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getFishBatch] pond dept lookup {}", ex.getMessage());
+            }
+        }
+        Map<Long, Long> finalPondDeptMap = pondDeptMap;
+        return list.stream().filter(d -> {
+            if (d == null) return false;
+            Long did = d.getDeptId();
+            if (did == null || did <= 0) {
+                did = finalPondDeptMap.get(d.getPondId());
+            }
+            return did != null && allow.contains(did);
+        }).collect(Collectors.toList());
+    }
+
     public void handleUpOrDown(List<FishTree> roots) {
+        handleUpOrDown(roots, "all");
+    }
+
+    public void handleUpOrDown(List<FishTree> roots, String scopeSuffix) {
         try {
+            String suffix = StringUtils.isBlank(scopeSuffix) ? "all" : scopeSuffix;
             // 1. 从缓存获取数据
             LocalDateTime yesterday = EasyDateUtil.plusDay(LocalDateTime.now(), -1);
             String yesterdayStr = EasyDateUtil.format(yesterday, "yyyy-MM-dd");
-            String yesterdayKey = String.format("%s%s", FISH_SHOW_TREE_KEY, yesterdayStr);
+            String yesterdayKey = String.format("%s%s:%s", FISH_SHOW_TREE_KEY, yesterdayStr, suffix);
             List<FishTree> historyRoots = plusRedisService.selectArr(yesterdayKey, FishTree.class);
             if(EasyListUtil.isNotEmpty(historyRoots)) {
                 // 2. 处理树
@@ -857,7 +924,7 @@ public class DaPingController {
             }
             // 3. 缓存进历史
             String dayStr = EasyDateUtil.format(LocalDateTime.now(), "yyyy-MM-dd");
-            String dayKey = String.format("%s%s", FISH_SHOW_TREE_KEY, dayStr);
+            String dayKey = String.format("%s%s:%s", FISH_SHOW_TREE_KEY, dayStr, suffix);
             plusRedisService.insertStr(dayKey, JSON.toJSONString(roots), 60*24*2L);
         } catch (Exception e) {
             throw new RuntimeException(e);

@@ -72,6 +72,7 @@ public class ZkPondFishDetailExcelVO {
     private String pondScale; // 存塘规格
     private Integer historyFishNum; // 历史鱼数
     private Integer currFishNum; // 现在鱼数
+    private Integer inventoryFishNum; // 盘点存鱼量
     private String fishSpec; // 鱼苗规格
     private BigDecimal salePrice; // 销售价格
     private BigDecimal saleWeight; // 销售重量

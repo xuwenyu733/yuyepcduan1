@@ -47,6 +47,7 @@ import jakarta.validation.*;
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
@@ -113,6 +114,13 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     @PostMapping("/create")
     @Operation(summary = "创建鱼苗操作明细zk_pond_fish_detail")
     public CommonResult<Long> createZkPondFishDetail(@Valid @RequestBody ZkPondFishDetailCreateReqVO createReqVO) {
+        // 禁止未来日期录入，避免死亡/盘点链按时间错序导致存塘混乱
+        if (createReqVO.getCreateTime() != null) {
+            LocalDateTime endToday = LocalDateTime.now().toLocalDate().atTime(23, 59, 59);
+            if (createReqVO.getCreateTime().isAfter(endToday)) {
+                return CommonResult.error(400, "不能录入未来日期，避免存塘对账混乱");
+            }
+        }
         // 0. 以数据库实时存塘数据为准补齐池信息与历史鱼数，避免前端缓存陈旧导致鱼数异常
         if (createReqVO.getPondId() != null) {
             try {
@@ -151,12 +159,19 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
                             : (currentPondFish != null && currentPondFish.getFishNum() != null ? currentPondFish.getFishNum() : 0L);
                     long opFishNum = createReqVO.getFishNum() != null ? createReqVO.getFishNum() : 0L;
                     createReqVO.setHistoryFishNum((int) authHistory);
-                    if (StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), createReqVO.getAddType())) {
+                    if (StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), createReqVO.getAddType())
+                            || StringUtils.equals(PondFishDetailAddTypeEnum.ADJUST_UP.getAddType(), createReqVO.getAddType())) {
                         createReqVO.setCurrFishNum((int) (authHistory + opFishNum));
                     } else if (StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), createReqVO.getAddType())
                             || StringUtils.equals(PondFishDetailAddTypeEnum.SALE.getAddType(), createReqVO.getAddType())
-                            || StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), createReqVO.getAddType())) {
+                            || StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), createReqVO.getAddType())
+                            || StringUtils.equals(PondFishDetailAddTypeEnum.ADJUST_DOWN.getAddType(), createReqVO.getAddType())) {
                         createReqVO.setCurrFishNum((int) Math.max(0L, authHistory - opFishNum));
+                    }
+                    // 死亡录入：若前端未传盘点存鱼量，默认用操作前权威存塘作为盘点值
+                    if (StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), createReqVO.getAddType())
+                            && createReqVO.getInventoryFishNum() == null) {
+                        createReqVO.setInventoryFishNum((int) authHistory);
                     }
                 }
             } catch (Exception e) {

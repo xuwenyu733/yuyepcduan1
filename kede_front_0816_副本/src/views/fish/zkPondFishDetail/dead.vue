@@ -140,6 +140,11 @@
           <span>{{ displayDeathSpec(scope.row) }}</span>
         </template>
       </el-table-column>
+      <el-table-column label="盘点存鱼量" align="center" prop="inventoryFishNum" width="110">
+        <template v-slot="scope">
+          <span>{{ scope.row.inventoryFishNum != null ? scope.row.inventoryFishNum : (scope.row.historyFishNum != null ? scope.row.historyFishNum : '-') }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="历史鱼数" align="center" prop="historyFishNum" />
       <el-table-column label="死亡数量" align="center" prop="fishNum" />
       <el-table-column label="当前鱼数" align="center" prop="currFishNum" />

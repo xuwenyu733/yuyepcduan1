@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
+import java.util.Map;
 
 @Mapper
 public interface DaPingMapper {
@@ -630,5 +631,11 @@ public interface DaPingMapper {
     @Update("<script>UPDATE zk_fish_vision_alarm SET alarm_status = #{status}, " +
             "update_time = NOW() WHERE id = #{id} AND deleted = 0 AND tenant_id=#{tenantId} " + ALARM_DEPT_FILTER + "</script>")
     int updateFishVisionAlarmStatus(@Param("id") Long id, @Param("status") String status, @Param("tenantId") long tenantId, @Param("depts") List<Long> depts);
+
+    /** 存量分布：投放明细缺 dept_id 时按鱼池回落部门 */
+    @Select("<script>SELECT id, dept_id AS deptId FROM zk_pond WHERE deleted = b'0' AND id IN "
+            + "<foreach collection='pondIds' item='pid' open='(' separator=',' close=')'>#{pid}</foreach>"
+            + "</script>")
+    List<Map<String, Object>> selectPondDeptIds(@Param("pondIds") List<Long> pondIds);
 
 }

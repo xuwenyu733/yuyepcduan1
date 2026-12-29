@@ -18,7 +18,11 @@ public enum PondFishDetailAddTypeEnum {
     DEAD("-2", "死亡")
     ,SALE("-1", "销售")
     ,ADD("1", "投放")
-    ,SPLIT("-3", "分池");
+    /** 补苗 / 盘点调增（明细外正变动，fish_num>0） */
+    ,ADJUST_UP("2", "补苗盘点调增")
+    ,SPLIT("-3", "分池")
+    /** 盘点调减（明细外负变动，不含死亡/销售/分出；fish_num>0 表示调减尾数） */
+    ,ADJUST_DOWN("-4", "盘点调减");
 
     /**
      * 状态值
