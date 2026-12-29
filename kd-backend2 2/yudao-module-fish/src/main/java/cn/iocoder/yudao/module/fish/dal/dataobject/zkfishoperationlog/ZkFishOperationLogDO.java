@@ -370,10 +370,9 @@ public class ZkFishOperationLogDO extends BaseDO {
 
 
     public ZkFishOperationLogDO build_map(Map<String, Object> map) {
-        String fish_cost_str = map.getOrDefault("fish_cost", "0").toString();
-        String fish_price_str = map.getOrDefault("fish_price", "0").toString();
-        this.fishPrice = new BigDecimal(fish_price_str);
-        this.biologyCost = new BigDecimal(fish_cost_str);
+        // 商品未核实或没有报价时不推算成本，也不应中断同批次其他池的对账。
+        if (map.get("fish_price") != null) this.fishPrice = new BigDecimal(map.get("fish_price").toString());
+        if (map.get("fish_cost") != null) this.biologyCost = new BigDecimal(map.get("fish_cost").toString());
 
         return this;
     }

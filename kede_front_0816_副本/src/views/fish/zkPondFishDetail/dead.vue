@@ -1,7 +1,6 @@
 <template>
-  <!-- 2. 死亡记录 -->
+  <!-- 死亡日志 -->
   <div class="app-container">
-    <!-- 2. 死亡记录 -->
     <!-- 搜索工作栏 -->
     <el-form :model="queryParams" ref="queryForm" size="small" :inline="true" v-show="showSearch" label-width="100px">
       <!-- <el-form-item label="存塘鱼苗表id" prop="zkPondFishId">
@@ -69,11 +68,12 @@
           <el-option label="请选择字典生成" value="" />
         </el-select>
       </el-form-item>
-      <el-form-item label="创建时间" prop="createTime">
+      -->
+      <el-form-item label="死亡日期" prop="createTime">
         <el-date-picker v-model="queryParams.createTime" style="width: 240px" value-format="yyyy-MM-dd HH:mm:ss" type="daterange"
-                        range-separator="-" start-placeholder="开始日期" end-placeholder="结束日期" :default-time="['00:00:00', '23:59:59']" />
+                        range-separator="-" start-placeholder="开始日期" end-placeholder="结束日期" @change="handleQuery" :default-time="['00:00:00', '23:59:59']" />
       </el-form-item>
-      <el-form-item label="负责人id" prop="userId">
+      <!-- <el-form-item label="负责人id" prop="userId">
         <el-input v-model="queryParams.userId" placeholder="请输入负责人id" clearable @keyup.enter.native="handleQuery"/>
       </el-form-item>
       <el-form-item label="所属部门" prop="deptId">
@@ -102,12 +102,18 @@
 
     <!-- 列表 -->
     <el-table v-loading="loading" :data="list">
+      <el-table-column label="死亡时间" align="center" prop="createTime" width="180">
+        <template v-slot="scope">
+          <span>{{ parseTime(scope.row.createTime) }}</span>
+        </template>
+      </el-table-column>
       <!-- <el-table-column label="编号" align="center" prop="id" /> -->
       <!-- <el-table-column label="存塘鱼苗表id" align="center" prop="zkPondFishId" />
       <el-table-column label="所属车间id" align="center" prop="workshopId" /> -->
-      <el-table-column label="批次编号" align="center" prop="batchNumber" min-width="220" show-overflow-tooltip>
+      <el-table-column label="批次编号" align="center" prop="batchNumber" min-width="194">
         <template v-slot="scope">
-          <span>{{ displayHealthBatch(scope.row.batchNumber) }}</span>
+          <div v-for="(batch, i) in displayHealthBatch(scope.row.batchNumber, scope.row).split(/[,，]/)"
+               :key="i" style="white-space: nowrap">{{ batch }}</div>
         </template>
       </el-table-column>
       <el-table-column label="车间" align="center" prop="workshopName" min-width="120" show-overflow-tooltip>
@@ -120,14 +126,14 @@
           <span>{{ displayHealthSystem(scope.row, siteOptions) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="池号" align="center" min-width="140" show-overflow-tooltip>
+      <el-table-column label="池号" align="center" min-width="168" show-overflow-tooltip>
         <template v-slot="scope">
           <span>{{ displayHealthPond(scope.row, siteOptions) }}</span>
         </template>
       </el-table-column>
       <el-table-column label="类型" align="center" prop="pondType" show-overflow-tooltip>
         <template v-slot="scope">
-          <span>{{ judgePondType(scope.row.zkPondFishDO) }}</span>
+          <span>{{ scope.row.batchNumber ? judgePondType(scope.row.zkPondFishDO) : '待核实' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="鱼苗种类" align="center" prop="fishTypes" show-overflow-tooltip>
@@ -154,11 +160,6 @@
           <dict-tag :type="DICT_TYPE.ZK_POND_FISH_DETAIL_ADD_TYPE" :value="scope.row.addType" />
         </template>
       </el-table-column> -->
-      <el-table-column label="时间" align="center" prop="createTime" width="180">
-        <template v-slot="scope">
-          <span>{{ parseTime(scope.row.createTime) }}</span>
-        </template>
-      </el-table-column>
       <!-- <el-table-column label="负责人id" align="center" prop="userId" />
       <el-table-column label="所属部门" align="center" prop="deptId" />
       <el-table-column label="文件id" align="center" prop="fid" /> -->
@@ -212,7 +213,8 @@ import {
   displayHealthSystem,
   displayHealthPond,
   displayHealthSpecies,
-  displayHealthBatch
+  displayHealthBatch,
+  resolveDeathSpeciesCode
 } from "@/utils/healthFilterOptions";
 import DeathRecordFormDialog from "@/views/fish/zkPondFishDetail/DeathRecordFormDialog.vue";
 
@@ -228,6 +230,7 @@ export default {
       userInfo: {},
       // 遮罩层
       loading: true,
+      listRequestId: 0,
       // 导出遮罩层
       exportLoading: false,
       // 显示搜索条件
@@ -322,9 +325,8 @@ export default {
     } catch (e) {
       this.userInfo = {};
     }
-    this.getList();
-    this.getPondList();
-    this.loadHealthMaster();
+    this.siteReady = Promise.all([this.getPondList(), this.loadHealthMaster()]);
+    this.loadLogFilters(this.$route.query);
     this.getUserList();
     this.getBatchNumerList();
     this.getProductList();
@@ -341,8 +343,28 @@ export default {
       });
     }
   },
-  watch: {},
+  watch: {
+    '$route'(to) {
+      if (to.path === '/jidi/zk-pond-fish-detail-dead' && to.query.fromRecord === '1') {
+        this.loadLogFilters(to.query);
+      }
+    }
+  },
   methods: {
+    async loadLogFilters(query) {
+      if (query.fromRecord === '1') {
+        // 车间、系统和池号标签要等主档就绪后才能映射成接口 ID。
+        await this.siteReady;
+        this.filterWorkshop = query.workshop || '';
+        this.filterSystem = query.system || '';
+        this.filterPond = query.pond || '';
+        this.filterBatch = query.batch || '';
+        this.filterSpecies = query.species || '';
+        this.queryParams.createTime = query.start && query.end ? [query.start, query.end] : [];
+        this.queryParams.pageNo = 1;
+      }
+      this.getList();
+    },
     judgePondType(zkPondFish) {
       if(!zkPondFish) return '单一';
       if(zkPondFish.batchNumber && zkPondFish.batchNumber.split(",").length >1) return "混合";
@@ -401,11 +423,7 @@ export default {
       this.queryParams.fishTypes = this.resolveFishTypeQuery(this.filterSpecies);
     },
     resolveFishTypeQuery(species) {
-      const name = String(species || '').trim();
-      if (!name) return null;
-      const dicts = this.getDictDatas(DICT_TYPE.ZK_POND_FISH_TYPES) || [];
-      const hit = dicts.find((d) => normalizeSpeciesName(d.label || d.value) === name || d.label === name);
-      return hit ? hit.value : name;
+      return resolveDeathSpeciesCode(species, this.getDictDatas(DICT_TYPE.ZK_POND_FISH_TYPES), this.healthPonds);
     },
     querySearch(item, searchType) {
       if (searchType == -2.1) this.filterBatch = item || '';
@@ -576,21 +594,22 @@ export default {
       })
     },
     /** 查询列表 */
-    getList() {
+    async getList() {
+      const requestId = ++this.listRequestId;
       this.loading = true;
       this.applyHealthQuery();
-      // 执行查询
-      getZkPondFishDetailPage(this.queryParams).then(response => {
-        this.list = response.data.list;
-        if(this.list) {
-          this.list.forEach(obj => {
-            // 保留完整批次号（含 CGRK 等前缀），展示时用 formatBatchDisplay 对齐入库单文案
-            obj.displayFishSpec = this.resolveCurrentSpec(obj);
-          })
-        }
-        this.total = response.data.total;
-        this.loading = false;
-      });
+      try {
+        const { data } = await getZkPondFishDetailPage({ ...this.queryParams });
+        if (requestId !== this.listRequestId) return;
+        this.list = data.list || [];
+        this.total = data.total;
+      } catch (err) {
+        if (requestId !== this.listRequestId) return;
+        this.list = [];
+        this.total = 0;
+      } finally {
+        if (requestId === this.listRequestId) this.loading = false;
+      }
     },
     updateFlushTypes(currType) {
       // 1. 找到对应值
@@ -647,9 +666,6 @@ export default {
         });
         this.specsByPondId = byPondId;
         this.specsByPondDetailNum = byDetail;
-        if (this.list && this.list.length) {
-          this.list.forEach(obj => { obj.displayFishSpec = this.resolveCurrentSpec(obj); });
-        }
       }).catch(() => {});
     },
     resolveCurrentSpec(row) {
@@ -661,7 +677,9 @@ export default {
     },
     displayDeathSpec(row) {
       if (!row) return '-';
-      if (row.displayFishSpec != null && row.displayFishSpec !== '') return row.displayFishSpec;
+      // 死亡时的实录规格优先，不能被今天的打样或预估覆盖。
+      const spec = String(row.fishSpec == null ? '' : row.fishSpec).trim();
+      if (spec && !/^(0+(\.0+)?|null|未知|-)$/i.test(spec)) return spec;
       return this.resolveCurrentSpec(row) || '-';
     },
     updateLastFishSpec(pondId) {
@@ -908,6 +926,7 @@ export default {
       this.filterSpecies = '';
       this.filterBatch = '';
       this.resetForm("queryForm");
+      this.queryParams.createTime = [];
       this.handleQuery();
     },
     /** 新增：打开共用弹窗 */

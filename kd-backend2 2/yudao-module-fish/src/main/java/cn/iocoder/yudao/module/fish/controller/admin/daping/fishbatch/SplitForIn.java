@@ -1,14 +1,11 @@
 package cn.iocoder.yudao.module.fish.controller.admin.daping.fishbatch;
 
-import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.module.fish.controller.admin.daping.fishbatch.po.TransferPo;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.PondFishDetailAddTypeEnum;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
-import cn.iocoder.yudao.module.fish.service.zkpondfishdetail.ZkPondFishDetailService;
-import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +13,6 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -26,36 +22,17 @@ import java.util.stream.Collectors;
 @Slf4j
 public class SplitForIn {
 
-    @Resource
-    private ZkPondFishDetailService zkPondFishDetailService;
-
-    public void splitForInExe(List<FishTree> fishTreeList) {
-        if(EasyListUtil.isEmpty(fishTreeList)) return;
-        // 1. 一棵树 一棵树的来进行 获取 分池转入信息
-        for(FishTree fishTree : fishTreeList) {
-            // 1.1. 获取 分池转入信息
-            Set<Long> pondIdSet = fishTree.getPondIdSet();
-            if(CollectionUtils.isAnyEmpty(pondIdSet)) continue;
-            Map<Long, List<ZkPondFishDetailDO>> map = zkPondFishDetailService.selectMapByTypeAndTargetPondId(PondFishDetailAddTypeEnum.SPLIT.getAddType(), pondIdSet);
-            Set<Long> mapPondSet = map.keySet();
-            if(CollectionUtils.isAnyEmpty(mapPondSet)) continue;
-            // 1.2. 每个节点遍历， 看是否有 分池的转入信息
-            Map<String, List<FishNode>> treeMap = fishTree.getTreeMap();
-            Set<String> levelSet = treeMap.keySet();
-            for(String level : levelSet) {
-                Integer levelInt = Integer.parseInt(level);
-                List<FishNode> fishNodes = treeMap.get(level);
-                if(EasyListUtil.isEmpty(fishNodes)) continue;
-                for(int i=0;i<fishNodes.size();i++) {
-                    FishNode currNode = fishNodes.get(i);
-                    // 1.3. 分池信息转 fishNodeDetailList
-                    List<TransferPo> transferPoList = splitList2TransferList(map.get(currNode.getPondId()));
-                    // 1.4 将列表加入 转入明细
-                    currNode.getFishNodeDetailList().get(0).build_transferPoList(transferPoList);
-                }
+    public void splitForInExe(List<FishTree> fishTreeList, List<ZkPondFishDetailDO> splits) {
+        if (EasyListUtil.isEmpty(fishTreeList) || EasyListUtil.isEmpty(splits)) return;
+        // 与分池节点共用经过租户、部门和软删除过滤的明细，避免转入弹窗拉回失效数据。
+        Map<Long, List<ZkPondFishDetailDO>> byTarget = splits.stream()
+                .collect(Collectors.groupingBy(ZkPondFishDetailDO::getTargetPondId));
+        for (FishTree fishTree : fishTreeList) {
+            for (FishNode node : fishTree.selectSonNodes()) {
+                List<TransferPo> transfers = splitList2TransferList(byTarget.get(node.getPondId()));
+                node.getFishNodeDetailList().get(0).build_transferPoList(transfers);
             }
         }
-
     }
 
     /**
@@ -66,10 +43,12 @@ public class SplitForIn {
     private List<TransferPo> splitList2TransferList(List<ZkPondFishDetailDO> zkPondFishDetailDOS) {
         if(EasyListUtil.isEmpty(zkPondFishDetailDOS)) return new ArrayList<>();
         return zkPondFishDetailDOS.stream().map(obj -> {
-            BigDecimal transferSevenDayMortalityRatePer = EasyBigDecimalUtil.divide(new BigDecimal(obj.getSplitAfterDead()), new BigDecimal(obj.getFishNum()));
+            BigDecimal transferSevenDayMortalityRatePer = obj.getSplitAfterDead() == null ? null
+                    : EasyBigDecimalUtil.divide(BigDecimal.valueOf(obj.getSplitAfterDead()), BigDecimal.valueOf(obj.getFishNum()));
             return new TransferPo(EasyDateUtil.format(obj.getCreateTime(), "yyyy-MM-dd HH:mm:ss"),
                     obj.getFishNum(), obj.getTargetWeight(), EasyBigDecimalUtil.toNumber(obj.getTargetFishSpec()), obj.getSplitRadio(), obj.getSplitAfterDead(), transferSevenDayMortalityRatePer,
                     PondFishDetailAddTypeEnum.SPLIT.getAddType(), obj.getPondId())
+                    .setTransferFishSpecText(obj.getTargetFishSpec())
                     .setSplitPondDetailNum(obj.getPondDetailNum());
         }).toList();
     }

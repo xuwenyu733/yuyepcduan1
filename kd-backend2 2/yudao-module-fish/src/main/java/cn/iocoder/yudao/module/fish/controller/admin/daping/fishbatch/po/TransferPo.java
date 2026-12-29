@@ -15,6 +15,8 @@ public class TransferPo {
     private Long transferFishNum; // 转入数量
     private BigDecimal transferFishWeight; // 转入重量
     private BigDecimal transferFishSpec; // 转入规格
+    private String transferFishSpecText; // 保留投放、分池明细的原始规格，文字规格不参与重量计算
+    private String batchNumber; // 仅记录该次真实投放的入库项编号
     private BigDecimal transferBaitCoefficient; // 转入饵料系数
     private Long transferSevenDayMortalityRate; // 转入七日/三日死亡量
     private BigDecimal transferSevenDayMortalityRatePer; // 转入七日/三日死亡率

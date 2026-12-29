@@ -106,7 +106,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
         return getByLogDaySet(new HashSet<>(Arrays.asList(dayStr)));
     }
     public List<ZkFishOperationLogDO> getByLogDaySet(Set<String> dayStrSet) {
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.in("log_day", dayStrSet);
 
         return zkFishOperationLogMapper.selectList(queryWrapper);
@@ -146,7 +146,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
             // 1. 获取 最大的历史天数
             ZkFishOperationLogDO temp = zkFishOperationLogMapper.selectMaxStatisticsDay3(pondId);
             // 2. 获取结果
-            QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+            QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
             // queryWrapper.in("pond_id", pondIdSet); // 换成eq，之前这里有用户输入 死亡时间 不一致问题
             queryWrapper.eq("pond_id", pondId);
             if(temp != null) {
@@ -161,7 +161,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
 
     @Override
     public List<ZkFishOperationLogDO> getByBatchNumbers(Set<String> batchNumbers, String logType) {
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.in("batch_number", batchNumbers)
                 .eq("log_type", logType);
         return zkFishOperationLogMapper.selectList(queryWrapper);
@@ -169,7 +169,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
 
     @Override
     public List<ZkFishOperationLogDO> getByLogType(String logType) {
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.eq("log_type", logType);
         return zkFishOperationLogMapper.getByLogType(queryWrapper);
     }
@@ -185,7 +185,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
     public ZkFishOperationLogDO sync_currFeedCount(ZkFeedingLogDO zkFeedingLog) {
         // 1. 获取今天的存塘记录
         String currDay = EasyDateUtil.format(zkFeedingLog.getFeedTime(), "yyyy-MM-dd");
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.eq("pond_id", zkFeedingLog.getPondId())
                 .eq("log_day", currDay).orderByDesc("id").last("limit 1");
         ZkFishOperationLogDO logDO = zkFishOperationLogMapper.selectOne(queryWrapper);
@@ -234,7 +234,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
     @Override
     public void fillInfo() {
         // 1. 获取列表
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.isNotNull("pond_id").and(obj -> {
             obj.isNull("pond_detail_num").or().isNull("dept_id");
         });
@@ -255,7 +255,7 @@ public class ZkFishOperationLogServiceImpl implements ZkFishOperationLogService 
 
 
     public List<ZkFishOperationLogDO> selectByPondIdAndLogDays(Long pondId, List<String> logDays) {
-        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkFishOperationLogDO> queryWrapper = new QueryWrapper<ZkFishOperationLogDO>().eq("deleted", 0);
         queryWrapper.eq("pond_id", pondId)
                 .in("log_day", logDays)
                 .orderByDesc("id");

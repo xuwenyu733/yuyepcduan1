@@ -76,14 +76,15 @@
     <!-- 列表 -->
     <el-table v-loading="loading" :data="list">
       <el-table-column label="记录时间" align="center" prop="logDay" width="110" />
-      <el-table-column label="规格(g/尾)" align="center" prop="displayFishSpec" width="110">
+      <el-table-column label="规格" align="center" prop="displayFishSpec" width="110">
         <template v-slot="scope">
-          <span>{{ scope.row.displayFishSpec != null && scope.row.displayFishSpec !== '' ? scope.row.displayFishSpec : '-' }}</span>
+          <span>{{ scope.row.displayFishSpec != null && scope.row.displayFishSpec !== '' ? (Number(scope.row.displayFishSpec) > 0 ? scope.row.displayFishSpec + ' g/尾' : scope.row.displayFishSpec) : '-' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="批次" align="center" min-width="180" show-overflow-tooltip>
+      <el-table-column label="批次" align="center" min-width="185">
         <template v-slot="scope">
-          <span>{{ displayHealthBatch(scope.row.batchNumber) }}</span>
+          <div v-for="(batch, i) in displayHealthBatch(scope.row.batchNumber, scope.row).split(/[,，]/)"
+               :key="i" style="white-space: nowrap">{{ batch }}</div>
         </template>
       </el-table-column>
       <el-table-column label="车间" align="center" min-width="120" show-overflow-tooltip>
@@ -91,17 +92,17 @@
           <span>{{ displayHealthWorkshop(scope.row, siteOptions) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="系统" align="center" min-width="100" show-overflow-tooltip>
+      <el-table-column label="系统" align="center" min-width="122" show-overflow-tooltip>
         <template v-slot="scope">
           <span>{{ displayHealthSystem(scope.row, siteOptions) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="池号" align="center" min-width="140" show-overflow-tooltip>
+      <el-table-column label="池号" align="center" min-width="168" show-overflow-tooltip>
         <template v-slot="scope">
           <span>{{ displayHealthPond(scope.row, siteOptions) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="品种" align="center" min-width="100" show-overflow-tooltip>
+      <el-table-column label="品种" align="center" min-width="115" show-overflow-tooltip>
         <template v-slot="scope">
           <span>{{ displayHealthSpecies(scope.row) }}</span>
         </template>
@@ -172,7 +173,6 @@ import { getZkBiologicalAssetPage } from "@/api/fish/zkBiologicalAsset";
 import { getZkSpecsLogPage } from "@/api/fish/zkSpecsLog";
 import { loadDeptScopedPondList, loadSharedSiteOptions } from "@/utils/siteOptions";
 import { getPrecisionFeedingPonds } from "@/api/fish/zkBiologyCapital";
-import { normalizeSpeciesName } from "@/utils/speciesTempBridge";
 import {
   healthWorkshopOptions,
   healthSystemOptions,
@@ -185,7 +185,8 @@ import {
   displayHealthSystem,
   displayHealthPond,
   displayHealthSpecies,
-  displayHealthBatch
+  displayHealthBatch,
+  resolveDeathSpeciesCode
 } from "@/utils/healthFilterOptions";
 import DeathRecordFormDialog from "@/views/fish/zkPondFishDetail/DeathRecordFormDialog.vue";
 
@@ -199,6 +200,7 @@ export default {
     return {
       // 遮罩层
       loading: true,
+      listRequestId: 0,
       // 导出遮罩层
       exportLoading: false,
       // 显示搜索条件
@@ -223,7 +225,6 @@ export default {
       /** 用户主动清空批次后，禁止再自动选中第一个批次 */
       batchFilterCleared: false,
       // 生物性资产规格 / 预估修正规格缓存
-      assetSpecByBatch: {},
       assetSpecByPond: {},
       specsByPondId: {},
       specsByPondDetailNum: {},
@@ -326,16 +327,13 @@ export default {
     /** 加载生物性资产、规格日志，用于关联预估/修正规格 */
     loadSpecSources() {
       const assetReq = getZkBiologicalAssetPage({ pageNo: 1, pageSize: 500 }).then(res => {
-        const mapBatch = {};
         const mapPond = {};
         (res.data && res.data.list || []).forEach(item => {
           const spec = item.fishSpecification;
-          if (spec == null || spec === '') return;
-          if (item.batchNumber) mapBatch[String(item.batchNumber)] = spec;
+          if (spec == null || spec === '' || Number(spec) === 0) return;
           if (item.pondId != null) mapPond[String(item.pondId)] = spec;
           if (item.pondDetailNum) mapPond[`detail_${item.pondDetailNum}`] = spec;
         });
-        this.assetSpecByBatch = mapBatch;
         this.assetSpecByPond = mapPond;
       }).catch(() => {});
       const specsReq = getZkSpecsLogPage({ pageNo: 1, pageSize: 500 }).then(res => {
@@ -346,10 +344,10 @@ export default {
         });
         list.forEach(item => {
           // 优先打样/修正规格，其次预估规格
-          const spec = (item.acturalSpecs != null && item.acturalSpecs !== '')
+          const spec = Number(item.acturalSpecs) > 0
             ? item.acturalSpecs
             : item.predictSpecs;
-          if (spec == null || spec === '') return;
+          if (!(Number(spec) > 0)) return;
           if (item.pondId != null && byPondId[String(item.pondId)] == null) {
             byPondId[String(item.pondId)] = spec;
           }
@@ -387,12 +385,14 @@ export default {
       if (!row) return '';
       const pondId = row.pondId != null ? String(row.pondId) : '';
       const detail = row.pondDetailNum != null ? String(row.pondDetailNum) : '';
-      const batch = row.batchNumber != null ? String(row.batchNumber) : '';
-      const fromSpecs = (pondId && this.specsByPondId[pondId])
-        || (detail && this.specsByPondDetailNum[detail]);
-      const fromAsset = (batch && this.assetSpecByBatch[batch])
-        || (pondId && this.assetSpecByPond[pondId])
-        || (detail && this.assetSpecByPond[`detail_${detail}`]);
+      // 同批次可投至不同鱼池。文字规格（如“种鱼”）按记录原样展示，不能借用其他池的克重。
+      const recorded = String(row.fishSpec == null ? '' : row.fishSpec).trim();
+      if (recorded && !/^(0+(\.0+)?|null|未知|-)$/i.test(recorded)) {
+        if (this.parseSpecNum(recorded) == null) return recorded;
+        if (Number(row.dayFishNum) > 0) return this.parseSpecNum(recorded);
+      }
+      const fromSpecs = pondId ? this.specsByPondId[pondId] : (detail && this.specsByPondDetailNum[detail]);
+      const fromAsset = pondId ? this.assetSpecByPond[pondId] : (detail && this.assetSpecByPond[`detail_${detail}`]);
       const raw = fromSpecs != null && fromSpecs !== ''
         ? fromSpecs
         : (fromAsset != null && fromAsset !== '' ? fromAsset : row.fishSpec);
@@ -471,11 +471,7 @@ export default {
       this.queryParams.logType = '-2.4';
     },
     resolveFishTypeQuery(species) {
-      const name = String(species || '').trim();
-      if (!name) return null;
-      const dicts = this.getDictDatas(DICT_TYPE.ZK_POND_FISH_TYPES) || [];
-      const hit = dicts.find((d) => normalizeSpeciesName(d.label || d.value) === name || d.label === name);
-      return hit ? hit.value : name;
+      return resolveDeathSpeciesCode(species, this.getDictDatas(DICT_TYPE.ZK_POND_FISH_TYPES), this.healthPonds);
     },
     getWorkshopList() {
       let shopTemp = [];
@@ -598,15 +594,24 @@ export default {
       });
     },
     toLog() {
-      this.open = false;
+      const [start, end] = this.queryParams.createTime || [];
       this.$router.push({
-          path: '/jidi/zk-pond-fish-detail-dead',
-          params: {},
-          query: {  },
+        path: '/jidi/zk-pond-fish-detail-dead',
+        query: {
+          fromRecord: '1',
+          workshop: this.filterWorkshop || undefined,
+          system: this.filterSystem || undefined,
+          pond: this.filterPond || undefined,
+          batch: this.filterBatch || undefined,
+          species: this.filterSpecies || undefined,
+          start,
+          end
+        }
       });
     },
     /** 查询列表 */
     getList() {
+      const requestId = ++this.listRequestId;
       this.loading = true;
       this.applyHealthQuery();
       let params = JSON.parse(JSON.stringify(this.queryParams));
@@ -626,6 +631,7 @@ export default {
         params.logType = String(params.logType);
       }
       getZkFishOperationLogPage(params).then(response => {
+        if (requestId !== this.listRequestId) return;
         this.batchNumberList = [...(response.other && response.other.batchNumberList || [])];
         let list = response.data.list || [];
         // 默认不选批次，列表展示全部；下拉仅作可选项
@@ -641,6 +647,7 @@ export default {
         }
         this.loading = false;
       }).catch(() => {
+        if (requestId !== this.listRequestId) return;
         this.list = [];
         this.total = 0;
         this.loading = false;

@@ -1,19 +1,17 @@
 package cn.iocoder.yudao.module.fish.controller.admin.daping.fishbatch;
 
-import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
+import cn.iocoder.yudao.module.erp.dal.dataobject.purchase.ErpPurchaseInItemDO;
 import cn.iocoder.yudao.module.fish.controller.admin.daping.fishbatch.po.TransferPo;
-import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.to.FishOperationLogTypeEnum;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.PondFishDetailAddTypeEnum;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkfishoperationlog.ZkFishOperationLogDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpond.ZkPondDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
-import cn.iocoder.yudao.module.fish.service.zkfishoperationlog.ZkFishOperationLogService;
+import cn.iocoder.yudao.module.fish.dal.mysql.daping.DaPingMapper;
 import cn.iocoder.yudao.module.fish.service.zkpond.ZkPondService;
-import cn.iocoder.yudao.module.fish.service.zkpondfishdetail.ZkPondFishDetailService;
-import com.alibaba.fastjson.JSON;
 import jakarta.annotation.Resource;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
@@ -30,9 +28,7 @@ import java.util.stream.Collectors;
 @Component
 public class FishDetail2Node {
     @Resource
-    private ZkPondFishDetailService zkPondFishDetailService;
-    @Resource
-    private ZkFishOperationLogService zkFishOperationLogService;
+    private DaPingMapper daPingMapper;
     @Resource
     private ZkPondService zkPondService;
     @Resource
@@ -40,30 +36,84 @@ public class FishDetail2Node {
     @Resource
     private SplitForIn splitForIn;
 
-    /**
-     * 投放记录 转 批次树
-     * @param detailDOS
-     * @param fishTree
-     * @return
-     */
-    public List<FishNode> selectByFishDetail(List<ZkPondFishDetailDO> detailDOS, FishTree fishTree) {
-        if(EasyListUtil.isEmpty(detailDOS)) return null;
-        List<FishNode> list = new ArrayList<>();
-        // 1. 根据tree1级节点生成tree2级节点
-        Map<Long, List<ZkPondFishDetailDO>> collect = detailDOS.stream().collect(Collectors.groupingBy(ZkPondFishDetailDO::getPondId));
-        for(Long key : collect.keySet()) {
-            List<ZkPondFishDetailDO> tempList = collect.get(key);
-            // 填充节点明细，展示附属框
-            FishNode fishNode = detailList2Node(tempList, "push");
-            if(fishNode != null) fishTree.pushNode(2, fishNode);
+    // 存量由池主档提供，只能按池累计一次。混批池没有可据以拆分的实时分批尾数。
+    private record StockSource(FishNode.SourceKind kind, List<String> batches) {
+        static StockSource resolve(List<ZkPondFishDetailDO> inputs, Map<String, ErpPurchaseInItemDO> purchases) {
+            Set<String> batches = new TreeSet<>();
+            for (ZkPondFishDetailDO input : inputs) {
+                String number = input.getBatchNumber();
+                ErpPurchaseInItemDO purchase = purchases.get(number);
+                if (purchase == null || (StringUtils.isNotBlank(input.getProductNo())
+                        && !"0".equals(input.getProductNo()) && StringUtils.isNotBlank(purchase.getProductNo())
+                        && !input.getProductNo().equals(purchase.getProductNo()))) {
+                    return new StockSource(FishNode.SourceKind.PENDING, List.of());
+                }
+                batches.add(number);
+            }
+            return new StockSource(batches.size() > 1 ? FishNode.SourceKind.MIXED : FishNode.SourceKind.PURCHASE,
+                    List.copyOf(batches));
         }
-        // 2. 给 tree1节点和tree2级节点 填充 其他统计 数据 通过 zk_fish_operation_log
-        normalEnhancer(fishTree);
-        // 3. tree非root节点的指标值往 tree的root节点汇总 统计
-        sonSum4Root(fishTree);
-        fishTree.flushNodeIndex();
+    }
 
-        return list;
+    public List<FishTree> buildStockTrees(List<ZkPondFishDetailDO> movements, List<ErpPurchaseInItemDO> purchases) {
+        Map<String, ErpPurchaseInItemDO> byBatch = new HashMap<>();
+        for (ErpPurchaseInItemDO purchase : purchases) {
+            byBatch.put(purchase.getRelationOrderNo(), purchase);
+        }
+        Map<Long, List<ZkPondFishDetailDO>> inputs = new LinkedHashMap<>();
+        Map<Long, List<ZkPondFishDetailDO>> adjustments = new HashMap<>();
+        List<ZkPondFishDetailDO> splits = new ArrayList<>();
+        for (ZkPondFishDetailDO d : movements) {
+            if (PondFishDetailAddTypeEnum.ADD.getAddType().equals(d.getAddType())) {
+                inputs.computeIfAbsent(d.getPondId(), key -> new ArrayList<>()).add(d);
+            } else if (PondFishDetailAddTypeEnum.ADJUST_UP.getAddType().equals(d.getAddType())) {
+                adjustments.computeIfAbsent(d.getPondId(), key -> new ArrayList<>()).add(d);
+            } else if (PondFishDetailAddTypeEnum.SPLIT.getAddType().equals(d.getAddType())) {
+                splits.add(d);
+            }
+        }
+        Map<StockSource, FishTree> groups = new LinkedHashMap<>();
+        List<FishNode> nodes = new ArrayList<>();
+        for (var entry : inputs.entrySet()) {
+            var details = entry.getValue();
+            StockSource source = StockSource.resolve(details, byBatch);
+            FishTree tree = groups.computeIfAbsent(source, key -> {
+                FishNode root;
+                if (key.kind() == FishNode.SourceKind.PURCHASE) {
+                    ErpPurchaseInItemDO item = byBatch.get(key.batches().get(0));
+                    root = new FishNode(item.getRelationOrderNo(), BigDecimal.ZERO, item.getStandard())
+                            .build_Purchase(item)
+                            .build_fishNodeDetailList(new FishNodeDetail(EasyDateUtil.format(item.getCreateTime(),
+                                    "yyyy.MM.dd"), item.getCount().toPlainString(), item.getStandard()));
+                } else {
+                    // 混批与待核实都是统计分组，不创建虚构的采购批号或入库信息。
+                    root = new FishNode().build_fishNodeDetailList(new FishNodeDetail());
+                }
+                root.setSourceKind(key.kind()).setSourceBatchNumbers(key.batches());
+                return new FishTree().addRoot(root);
+            });
+            FishNode node = detailList2Node(details, "push");
+            node.setSourceKind(source.kind()).setSourceBatchNumbers(source.batches());
+            if (source.kind() != FishNode.SourceKind.PURCHASE) node.setOriginBatchNumber(null);
+            if (source.kind() == FishNode.SourceKind.PENDING) {
+                // 盘点调增没有独立入库凭证，单独展示，不能增加投放数量或再次叠加存量。
+                for (ZkPondFishDetailDO adj : adjustments.getOrDefault(entry.getKey(), List.of())) {
+                    node.getFishNodeDetailList().get(0).build_transferPoList(List.of(new TransferPo()
+                            .setTransferTime(EasyDateUtil.format(adj.getCreateTime(), "yyyy-MM-dd HH:mm:ss"))
+                            .setTransferFishNum(adj.getFishNum()).setTransferFishSpecText(adj.getFishSpec())
+                            .setAddType(adj.getAddType())));
+                }
+            }
+            tree.pushNode(2, node);
+            nodes.add(node);
+        }
+        normalEnhancer4Nodes(nodes);
+        List<FishTree> roots = new ArrayList<>(groups.values());
+        roots.sort(Comparator.comparing(tree -> tree.getRoot().getSourceKind()));
+        roots.forEach(FishTree::flushNodeIndex);
+        handleSplitByTrees(3, roots, splits);
+        normalEnhancer4TreeNodes(roots, splits);
+        return roots;
     }
 
     /**
@@ -73,7 +123,6 @@ public class FishDetail2Node {
     public void sonSum4Root(FishTree fishTree) {
         FishNode root = fishTree.getRoot();
         List<FishNode> fishNodes = fishTree.selectSonNodes();
-        System.out.println(String.format("sonSum4Root===============>fishNodes:%s", JSON.toJSONString(fishNodes)));
         if(EasyListUtil.isEmpty(fishNodes)) return;
         root.build_clear();
         BigDecimal feedCount = new BigDecimal(0);
@@ -125,31 +174,17 @@ public class FishDetail2Node {
         root.getFishNodeDetailList().get(0).build_accumulate(dailySpecifications+"", accumulatedFeedingAmount+"", accumulativeDeathToll+"",
                 feedCoefficient+"", inputCost+"", biologicalAssets+"")
                 .setSumBiologicalAssets(sumBiologicalAssets);
-        System.out.println("sonSum4Root===>"+JSON.toJSONString(root));
     }
 
-    public void normalEnhancer(FishTree fishTree) {
-        // 0. 鱼 根目录 数据补充
-        FishNode root = fishTree.getRoot();
-        List<ZkFishOperationLogDO> rootLogs = zkFishOperationLogService.getByBatchNumbers(new HashSet<>(Collections.singletonList(root.getOriginBatchNumber())), FishOperationLogTypeEnum.POND.getLogType());
-        if(EasyListUtil.isNotEmpty(rootLogs)) {
-            for(ZkFishOperationLogDO item : rootLogs) {
-                root.build_operationLog(item);
-            }
-        }
-        // 1. 鱼树 2级 统计指标 补充
-        List<FishNode> fishNodes = fishTree.selectSonNodes();
-        normalEnhancer4Nodes(fishNodes);
-    }
     /**
      * 1.节点信息汇总，son node向root汇总
      * 2. 所有节点的 转入信息补充
      * @param fishTreeList
      */
-    public void normalEnhancer4TreeNodes(List<FishTree> fishTreeList) {
+    public void normalEnhancer4TreeNodes(List<FishTree> fishTreeList, List<ZkPondFishDetailDO> splits) {
         if(EasyListUtil.isEmpty(fishTreeList)) return;
         // 0. 所有节点需要添加 转入：分池类型
-        splitForIn.splitForInExe(fishTreeList);
+        splitForIn.splitForInExe(fishTreeList, splits);
         for(FishTree fishTree : fishTreeList) {
             // 1. 计算 分池节点 统计数据
             normalEnhancer4Other(fishTree);
@@ -180,47 +215,28 @@ public class FishDetail2Node {
      */
     public void normalEnhancer4Nodes(List<FishNode> fishNodes) {
         if(EasyListUtil.isEmpty(fishNodes)) return;
-        // 1. 部分节点 存塘信息不完善，需要补充完整
-        normalEnhancer4Pond(fishNodes);
-        Set<Long> pondIdSet = fishNodes.stream().map(FishNode::getPondId).collect(Collectors.toSet());
-        List<ZkFishOperationLogDO> operationLog = zkFishOperationLogService.getByPondIds(pondIdSet);
-        if(EasyListUtil.isEmpty(operationLog)) return;
-        for(FishNode fishNode : fishNodes) {
-            // 2. 找到 当前节点
-            ZkFishOperationLogDO curr = null;
-            for(ZkFishOperationLogDO item : operationLog) {
-                if(Objects.equals(fishNode.getPondId(), item.getPondId())) {
-                    curr = item;
-                    break;
+        Set<Long> pondIds = fishNodes.stream().map(FishNode::getPondId).collect(Collectors.toSet());
+        Map<Long, ZkPondDO> ponds = zkPondService.getZkPondList(pondIds).stream()
+                .collect(Collectors.toMap(ZkPondDO::getId, pond -> pond));
+        Map<Long, ZkFishOperationLogDO> logs = daPingMapper
+                .selectLatestStockLogs(TenantContextHolder.getRequiredTenantId(), pondIds).stream()
+                .collect(Collectors.toMap(ZkFishOperationLogDO::getPondId, log -> log));
+        for (FishNode node : fishNodes) {
+            ZkPondDO pond = ponds.get(node.getPondId());
+            ZkFishOperationLogDO latest = logs.get(node.getPondId());
+            if (pond != null) node.build_pondBase(pond);
+            if (latest != null) node.build_operationLog(latest);
+            // 首次打开时统计任务可能尚未执行。实时存量使用主档，不能显示原投放尾数。
+            if (pond != null && pond.getFishNum() != null) {
+                node.setRealTimeStoragePool(BigDecimal.valueOf(pond.getFishNum()));
+                if (latest == null) {
+                    if (EasyBigDecimalUtil.gt0(pond.getFishSpec())) {
+                        node.setFishSpec(pond.getFishSpec().toPlainString());
+                    }
+                    node.setBiologicalAssets(pond.getTotalWeight());
+                    node.setSumBiologicalAssets(pond.getTotalWeight());
                 }
             }
-            if(curr == null) continue;
-            // 3. 书节点 添加统计数据
-            fishNode.build_operationLog(curr);
-        }
-    }
-
-    /**
-     * 部分节点 存塘信息不完善，需要补充完整
-     * @param fishNodes
-     */
-    public void normalEnhancer4Pond(List<FishNode> fishNodes) {
-        if(EasyListUtil.isEmpty(fishNodes)) return;
-        // 1. 如果有 节点存塘信息为空，则填充存塘信息
-        Set<Long> pondIdNeedFillSet = fishNodes.stream().filter(obj -> StringUtils.isEmpty(obj.getWorkshopName()) || obj.getPondScale()==null)
-                .map(FishNode::getPondId).collect(Collectors.toSet());
-        List<ZkPondDO> zkPondList = zkPondService.getZkPondList(pondIdNeedFillSet);
-        if(EasyListUtil.isEmpty(zkPondList)) return;
-        for(FishNode nodeItem : fishNodes) {
-            ZkPondDO currPond = null;
-            for(ZkPondDO pondDO : zkPondList) {
-                if(Objects.equals(pondDO.getId(), nodeItem.getPondId())) {
-                    currPond = pondDO;
-                    break;
-                }
-            }
-            if(currPond == null) continue;
-            nodeItem.build_pondBase(currPond);
         }
     }
 
@@ -231,6 +247,7 @@ public class FishDetail2Node {
      */
     public void handleUpOrDown(List<FishTree> historyRoots, List<FishTree> currRoots) {
         for(FishTree currTree : currRoots) {
+            if (currTree.getRoot().getSourceKind() != FishNode.SourceKind.PURCHASE) continue;
             // 1. 找到历史 树
             FishTree historyTree = null;
             for(FishTree historyItem : historyRoots) {
@@ -299,39 +316,26 @@ public class FishDetail2Node {
         return currNodes;
     }
 
-    public void handleSplitByTrees(Integer level, List<FishTree> roots) {
-        if(EasyListUtil.isEmpty(roots)) return;
-        for(FishTree fishTree : roots) {
-            handleSplit(level, fishTree);
-        }
-        // System.out.println(String.format("handleSplitByTrees 7==================>fishNode:%s", JSON.toJSONString(roots)));
-    }
-    public void handleSplit(Integer level, FishTree fishTree) {
-        // 1. 当前节点 信息填充
-        Set<Long> nextParentPondIdSet = exe_handleSplit(level, fishTree, null);
-        Integer count = 0;
-        // 2. 下级 分池明细 填充 ==> 注意，这里因为是树，如果出现分池死循环需要注意  && !fishTree.isAllJudge(nextParentPondIdSet)
-        while (!CollectionUtils.isAnyEmpty(nextParentPondIdSet) && count<5) {
-            // nextParentPondIdSet = fishTree.selectNoContain(nextParentPondIdSet);
-            level += 1;
-            nextParentPondIdSet = exe_handleSplit(level, fishTree, nextParentPondIdSet);
-            count++;
+    public void handleSplitByTrees(Integer level, List<FishTree> roots, List<ZkPondFishDetailDO> splits) {
+        if (EasyListUtil.isEmpty(roots) || EasyListUtil.isEmpty(splits)) return;
+        // 同一分池目标也可能已有直接投放，不能在两个采购批次下重复计入整池存量。
+        Set<Long> assigned = roots.stream().flatMap(tree -> tree.getPondIdSet().stream()).collect(Collectors.toSet());
+        for (FishTree fishTree : roots) {
+            // 每层只扩展尚未显示的目标池，沿用原有的最大分池深度。
+            for (int depth = 0; depth < 6; depth++) {
+                if (!addSplitLevel(level + depth, fishTree, splits, assigned)) break;
+                assigned.addAll(fishTree.getPondIdSet());
+            }
         }
     }
-    public Set<Long> exe_handleSplit(Integer level, FishTree fishTree, Set<Long> parentPondIdSetP) {
-        // 1. 获取父节点的分池记录
-        Integer parentLevel = level - 1;
-        // List<FishNode> fishNodes = fishTree.getTreeMap().get(parentLevel.toString());
+
+    private boolean addSplitLevel(int level, FishTree fishTree, List<ZkPondFishDetailDO> splits, Set<Long> assigned) {
         List<FishNode> fishNodes = fishTree.selectSonNodes();
-        if(EasyListUtil.isEmpty(fishNodes)) return null;
-        Set<Long> parentPondIdSet = fishNodes.stream().map(FishNode::getPondId).collect(Collectors.toSet());
-        if(parentPondIdSetP != null && !CollectionUtils.isAnyEmpty(parentPondIdSetP)) { // 说明是>3级进来的
-            // parentPondIdSet = parentPondIdSetP;
-        } else if(parentPondIdSetP != null && CollectionUtils.isAnyEmpty(parentPondIdSetP)) { // 说明是3级进来的
-            return null;
-        }
-        List<ZkPondFishDetailDO> fishDetailList = zkPondFishDetailService.byPondIdsExcludeTargetPondIds(parentPondIdSet, PondFishDetailAddTypeEnum.SPLIT.getAddType(), parentPondIdSet);
-        if(EasyListUtil.isEmpty(fishDetailList)) return null;
+        Set<Long> parentPondIds = fishTree.getPondIdSet();
+        List<ZkPondFishDetailDO> fishDetailList = splits.stream()
+                .filter(d -> parentPondIds.contains(d.getPondId()) && !assigned.contains(d.getTargetPondId()))
+                .toList();
+        if (fishDetailList.isEmpty()) return false;
         // 2. 分池级别 统计
         List<FishNode> list = new ArrayList<>();
         // 按照 分塘 进行分组
@@ -343,11 +347,10 @@ public class FishDetail2Node {
             FishNode fishNode = detailList2Node(tempList, "split");
             if(fishNode != null) list.add(fishNode.build_parentNode(ParentNodeItem.selectByTreeAndSplitList(fishNodes, tempList)));
         }
-        Set<Long> nextParentPondIdSet = list.stream().map(FishNode::getPondId).collect(Collectors.toSet());
         fishTree.pushNodes(level, list).flushNodeIndex();
         // 3. tree父级节点填充 detail信息
         fishInfoTool.enhancerTree2(fishNodes, fishDetailList);
-        return nextParentPondIdSet;
+        return !list.isEmpty();
     }
     public FishNode getNodeByPondId(List<FishNode> fishNodes, Long currPondId) {
         for(FishNode item : fishNodes) {
@@ -392,10 +395,13 @@ public class FishDetail2Node {
             }
             // 3. 创建 节点明细 转入push，split不需要，会在后面汇总 统计
             if(StringUtils.equals("push", type)) {
-                BigDecimal transferSevenDayMortalityRatePer = EasyBigDecimalUtil.divide(new BigDecimal(item.getSevenDayMortalityRate()), new BigDecimal(item.getFishNum()));
+                BigDecimal transferSevenDayMortalityRatePer = item.getSevenDayMortalityRate() == null ? null
+                        : EasyBigDecimalUtil.divide(BigDecimal.valueOf(item.getSevenDayMortalityRate()), BigDecimal.valueOf(item.getFishNum()));
                 TransferPo transferPo = new TransferPo(EasyDateUtil.format(item.getCreateTime(), "yyyy-MM-dd HH:mm:ss"),
                         item.getFishNum(), item.getTargetWeight(), EasyBigDecimalUtil.toNumber(item.getFishSpec()), item.getSplitRadio(), item.getSevenDayMortalityRate(), transferSevenDayMortalityRatePer,
-                        PondFishDetailAddTypeEnum.ADD.getAddType(), null);
+                        PondFishDetailAddTypeEnum.ADD.getAddType(), null)
+                        .setTransferFishSpecText(item.getFishSpec())
+                        .setBatchNumber(item.getBatchNumber());
                 fishNodeDetail.build_transferPoList(List.of(transferPo));
             }
         }
@@ -415,7 +421,7 @@ public class FishDetail2Node {
             // 1. 去掉树的空node
             fishTree.emptyNodesRemove();
         }
-        return fishTreeList;
+        return fishTreeList.stream().filter(tree -> !tree.selectSonNodes().isEmpty()).toList();
     }
 
 

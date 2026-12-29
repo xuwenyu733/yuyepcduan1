@@ -26,6 +26,9 @@ public class FishNode {
 
     private String batchNumber; // 鱼苗批次
     private String originBatchNumber; // 原始鱼苗批次
+    public enum SourceKind { PURCHASE, MIXED, PENDING }
+    private SourceKind sourceKind;
+    private List<String> sourceBatchNumbers;
     private Long originBatchNumberFishNum = 0L; // 原始鱼苗批次鱼数
     private Long workshopId; // 车间id
     private String workshopName; // 名称
@@ -163,23 +166,26 @@ public class FishNode {
     }
 
     public FishNode build_operationLog(ZkFishOperationLogDO item) {
-        if(StringUtil.isNotEmptyWith0(item.getFishSpec())) this.setFishSpec(item.getFishSpec());
-        this.setRealTimeStoragePool(new BigDecimal(item.getCurrFishNum()));
+        // 导入资料里可能只有文本规格（如“种鱼”），不能用统计表的 0.00 覆盖。
+        String spec = item.getFishSpec();
+        if (StringUtil.isNotEmptyWith0(spec) && !spec.trim().matches("0+(\\.0+)?")) {
+            this.setFishSpec(spec);
+        }
+        if (item.getCurrFishNum() != null) this.setRealTimeStoragePool(BigDecimal.valueOf(item.getCurrFishNum()));
         this.fishDensity = item.getFishDensity();
-        this.setDeadCount(new BigDecimal(item.getDayFishNum()));
         this.setSurvivalRate(item.getSurvivalRate());
         this.feedCount = item.getCurrFeedCount();
         this.feedCountTrend = "up";
         this.deadCountTrend = "up";
-        this.deadCount = new BigDecimal(item.getDayFishNum());
+        this.deadCount = item.getDayFishNum() == null ? null : BigDecimal.valueOf(item.getDayFishNum());
         // 后面新增的 信息
-        this.sevenDayMortalityRate = item.getRecentDayMortalityRate();
+        this.sevenDayMortalityRate = item.getRecentDayMortalityRate() == null ? 0L : item.getRecentDayMortalityRate();
         this.sevenDayMortalityRatePer = item.getRecentDayMortalityRatePer();
-        this.accumulativeDeathToll = item.getAccumulateFishNum();
+        this.accumulativeDeathToll = item.getAccumulateFishNum() == null ? 0L : item.getAccumulateFishNum();
         this.mortalityRate = EasyBigDecimalUtil.subtract(new BigDecimal(1), item.getSurvivalRate());
         this.accumulatedFeedingAmount = item.getAccumulateFeedCount();
         this.accumulatedWeightGain = item.getAccumulatedWeightGain();
-        this.saleFishNum = item.getSaleFishNum();
+        this.saleFishNum = item.getSaleFishNum() == null ? 0L : item.getSaleFishNum();
         this.saleWeight = item.getSaleWeight();
         this.avgFishSpec = EasyBigDecimalUtil.getOrDefault(item.getFishSpec(), item.getAvgFishSpec()); // item.getAvgFishSpec()
         this.biologicalAssets = item.getBiologicalAssets();
@@ -284,8 +290,13 @@ public class FishNode {
     }
 
     public FishNode build_Purchase(ErpPurchaseInItemDO item) {
-        this.originBatchNumberFishNum = EasyBigDecimalUtil.toLong(item.getCount()+"");
-        this.setBatchNumberInfo(item.selectProductInfo());
+        this.originBatchNumberFishNum = item.getCount().longValue();
+        List<String> labels = new ArrayList<>();
+        if (StringUtil.isNotEmpty(item.getProductName())) labels.add(item.getProductName());
+        if (StringUtil.isNotEmpty(item.getSupplierName())) labels.add(item.getSupplierName());
+        labels.add("入库 " + item.getCount().stripTrailingZeros().toPlainString() + " 尾");
+        if (StringUtil.isNotEmpty(item.getStandard())) labels.add(item.getStandard());
+        this.setBatchNumberInfo(String.join(" · ", labels));
         return this;
     }
     public FishNode build_realTimeStoragePool(BigDecimal realTimeStoragePool) {

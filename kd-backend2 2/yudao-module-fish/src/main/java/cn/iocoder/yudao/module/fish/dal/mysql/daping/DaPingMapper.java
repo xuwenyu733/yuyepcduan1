@@ -2,13 +2,16 @@ package cn.iocoder.yudao.module.fish.dal.mysql.daping;
 
 import cn.iocoder.yudao.module.fish.controller.admin.daping.to.*;
 import cn.iocoder.yudao.module.fish.utils.DeptSqlFragments;
+import cn.iocoder.yudao.module.fish.dal.dataobject.zkfishoperationlog.ZkFishOperationLogDO;
+import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
+import cn.iocoder.yudao.module.erp.dal.dataobject.purchase.ErpPurchaseInItemDO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 @Mapper
 public interface DaPingMapper {
@@ -632,10 +635,64 @@ public interface DaPingMapper {
             "update_time = NOW() WHERE id = #{id} AND deleted = 0 AND tenant_id=#{tenantId} " + ALARM_DEPT_FILTER + "</script>")
     int updateFishVisionAlarmStatus(@Param("id") Long id, @Param("status") String status, @Param("tenantId") long tenantId, @Param("depts") List<Long> depts);
 
-    /** 存量分布：投放明细缺 dept_id 时按鱼池回落部门 */
-    @Select("<script>SELECT id, dept_id AS deptId FROM zk_pond WHERE deleted = b'0' AND id IN "
-            + "<foreach collection='pondIds' item='pid' open='(' separator=',' close=')'>#{pid}</foreach>"
-            + "</script>")
-    List<Map<String, Object>> selectPondDeptIds(@Param("pondIds") List<Long> pondIds);
+    /** 投放与分池共用一个可见范围。历史明细没填部门时以鱼池为准，分池两端都要可见。 */
+    @Select("""
+            <script>
+            SELECT d.* FROM zk_pond_fish_detail d
+            JOIN zk_pond p ON p.id=d.pond_id AND p.tenant_id=d.tenant_id AND p.deleted=0
+            LEFT JOIN zk_pond t ON t.id=d.target_pond_id AND t.tenant_id=d.tenant_id AND t.deleted=0
+            WHERE d.deleted=0 AND d.tenant_id=#{tenantId}
+              AND (d.create_time IS NULL OR d.create_time &lt; CURRENT_DATE + INTERVAL '1' DAY)
+              AND (d.add_type IN ('1','2') OR (d.add_type='-3' AND t.id IS NOT NULL))
+              <if test="deptIds != null">
+                AND p.dept_id IN
+                <foreach collection="deptIds" item="dep" open="(" separator="," close=")">#{dep}</foreach>
+                AND (d.dept_id IS NULL OR d.dept_id &lt;= 0 OR d.dept_id IN
+                <foreach collection="deptIds" item="dep" open="(" separator="," close=")">#{dep}</foreach>)
+                AND (d.add_type!='-3' OR t.dept_id IN
+                <foreach collection="deptIds" item="dep" open="(" separator="," close=")">#{dep}</foreach>)
+              </if>
+            ORDER BY d.pond_id, d.create_time, d.id
+            </script>
+            """)
+    List<ZkPondFishDetailDO> selectStockMovements(@Param("tenantId") long tenantId,
+                                                  @Param("deptIds") List<Long> deptIds);
+
+    /** 只返回同租户、同授权范围的有效入库明细，批次号是入库项编号。 */
+    @Select("""
+            <script>
+            SELECT i.id, i.relation_order_no, i.product_no, i.product_name, i.supplier_name, i.standard,
+                   i.count, i.create_time
+            FROM erp_purchase_in_items i
+            JOIN erp_purchase_in h ON h.id=i.in_id AND h.tenant_id=i.tenant_id AND h.deleted=0
+            WHERE i.tenant_id=#{tenantId} AND i.deleted=0 AND i.relation_order_no IN
+              <foreach collection="batches" item="batch" open="(" separator="," close=")">#{batch}</foreach>
+              <if test="deptIds != null">
+                AND COALESCE(NULLIF(i.dept_id,0), h.dept_id) IN
+                <foreach collection="deptIds" item="dep" open="(" separator="," close=")">#{dep}</foreach>
+                AND (h.dept_id IS NULL OR h.dept_id=0 OR h.dept_id IN
+                <foreach collection="deptIds" item="dep" open="(" separator="," close=")">#{dep}</foreach>)
+              </if>
+            ORDER BY i.id
+            </script>
+            """)
+    List<ErpPurchaseInItemDO> selectStockPurchases(@Param("tenantId") long tenantId,
+                                                  @Param("deptIds") List<Long> deptIds,
+                                                  @Param("batches") Set<String> batches);
+
+    /** 先排除作废日志，再按池取最新的有效存塘快照。 */
+    @Select("""
+            <script>
+            SELECT ranked.* FROM (
+                SELECT l.*, ROW_NUMBER() OVER (PARTITION BY l.pond_id ORDER BY l.log_day DESC,l.id DESC) AS rn
+                FROM zk_fish_operation_log l
+                WHERE l.tenant_id=#{tenantId} AND l.deleted=0 AND l.log_type='-2.4'
+                  AND l.log_day &lt;= CURRENT_DATE AND l.pond_id IN
+                  <foreach collection="pondIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+            ) ranked WHERE ranked.rn=1
+            </script>
+            """)
+    List<ZkFishOperationLogDO> selectLatestStockLogs(@Param("tenantId") long tenantId,
+                                                     @Param("pondIds") Set<Long> pondIds);
 
 }

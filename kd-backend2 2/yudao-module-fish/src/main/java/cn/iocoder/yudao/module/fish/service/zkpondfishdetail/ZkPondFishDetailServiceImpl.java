@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.service.zkpondfishdetail;
 
+import cn.iocoder.yudao.framework.common.pojo.PageParam;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyDateUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
@@ -81,14 +82,19 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
     public ZkPondFishDetailDO deleteZkPondFishDetail(Long id) {
         // 校验存在
         ZkPondFishDetailDO zkPondFishDetailDO = validateZkPondFishDetailExists(id);
-        // 删除
-        zkPondFishDetailMapper.deleteById(id);
+        if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(zkPondFishDetailDO.getAddType())) {
+            int changed = zkPondFishDetailMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<ZkPondFishDetailDO>()
+                    .eq("id", id).eq("deleted", 0).set("deleted", 1));
+            if (changed != 1) throw exception(ZK_POND_FISH_DETAIL_NOT_EXISTS);
+        } else {
+            zkPondFishDetailMapper.deleteById(id);
+        }
         return zkPondFishDetailDO;
     }
 
     private ZkPondFishDetailDO validateZkPondFishDetailExists(Long id) {
         ZkPondFishDetailDO zkPondFishDetailDO = zkPondFishDetailMapper.selectById(id);
-        if (zkPondFishDetailDO == null) {
+        if (zkPondFishDetailDO == null || Boolean.TRUE.equals(zkPondFishDetailDO.getDeleted())) {
             throw exception(ZK_POND_FISH_DETAIL_NOT_EXISTS);
         }
         return zkPondFishDetailDO;
@@ -96,7 +102,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     @Override
     public ZkPondFishDetailDO getZkPondFishDetail(Long id) {
-        return zkPondFishDetailMapper.selectById(id);
+        return zkPondFishDetailMapper.selectOne(new QueryWrapper<ZkPondFishDetailDO>().eq("id", id).eq("deleted", 0));
     }
 
     @Override
@@ -106,10 +112,21 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     @Override
     public PageResult<ZkPondFishDetailDO> getZkPondFishDetailPage(ZkPondFishDetailPageReqVO pageReqVO) {
+        Page<ZkPondFishDetailDO> page = new Page<>(pageReqVO.getPageNo(), pageReqVO.getPageSize());
+        IPage<ZkPondFishDetailDO> result = zkPondFishDetailMapper.customPage(page, detailQuery(pageReqVO));
+        return new PageResult<>(result.getRecords(), result.getTotal());
+    }
+
+    static QueryWrapper<ZkPondFishDetailDO> detailQuery(ZkPondFishDetailPageReqVO pageReqVO) {
         QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq(StringUtils.isNotBlank(pageReqVO.getBatchNumber()), "zpfd.batch_number", pageReqVO.getBatchNumber())
-                .like(StringUtils.isNotBlank(pageReqVO.getSupplier()), "zpfd.supplier", pageReqVO.getSupplier())
-        ;
+        String batch = StringUtils.trimToEmpty(pageReqVO.getBatchNumber());
+        if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(pageReqVO.getAddType())
+                && !batch.isEmpty() && !StringUtils.containsAny(batch, ',', '，')) {
+            queryWrapper.apply("FIND_IN_SET({0}, REPLACE(REPLACE(zpfd.batch_number, '，', ','), ' ', '')) > 0", batch);
+        } else {
+            queryWrapper.eq(!batch.isEmpty(), "zpfd.batch_number", batch);
+        }
+        queryWrapper.like(StringUtils.isNotBlank(pageReqVO.getSupplier()), "zpfd.supplier", pageReqVO.getSupplier());
         if(pageReqVO.getCreateTime()!=null&&pageReqVO.getCreateTime().length>1) {
             queryWrapper.between("zpfd.create_time", pageReqVO.getCreateTime()[0], pageReqVO.getCreateTime()[1]);
         }
@@ -123,18 +140,27 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
         queryWrapper.eq("zp.deleted", 0).eq("zpfd.deleted", 0)
                 .eq(pageReqVO.getPondId() != null, "zpfd.pond_id", pageReqVO.getPondId())
                 .eq(pageReqVO.getWorkshopId() != null, "zpfd.workshop_id", pageReqVO.getWorkshopId())
-                .eq(StringUtils.isNotBlank(pageReqVO.getPondNum()), "zpfd.pond_num", pageReqVO.getPondNum())
-                .eq(StringUtils.isNotBlank(pageReqVO.getPondDetailNum()), "zpfd.pond_detail_num", pageReqVO.getPondDetailNum())
+                // 日志明细只存历史编号，系统 ID 在关联的鱼池表。优先用 ID，避免旧编号误排除历史明细。
+                .eq(pageReqVO.getPondSystemId() != null, "zp.pond_system_id", pageReqVO.getPondSystemId())
+                .eq(pageReqVO.getPondSystemId() == null && StringUtils.isNotBlank(pageReqVO.getPondNum()), "zpfd.pond_num", pageReqVO.getPondNum())
+                .eq(pageReqVO.getPondId() == null && StringUtils.isNotBlank(pageReqVO.getPondDetailNum()), "zpfd.pond_detail_num", pageReqVO.getPondDetailNum())
                 .eq(StringUtils.isNotBlank(pageReqVO.getFishTypes()), "zpfd.fish_types", pageReqVO.getFishTypes())
                 .orderByDesc("zpfd.create_time", "zpfd.id");
-        Page<ZkPondFishDetailDO> page = new Page<>(pageReqVO.getPageNo(), pageReqVO.getPageSize());
-        IPage<ZkPondFishDetailDO> zkPondFishDetailDOIPage = zkPondFishDetailMapper.customPage(page, queryWrapper);
-        // return zkPondFishDetailMapper.selectPage(pageReqVO);
-        return new PageResult<>(zkPondFishDetailDOIPage.getRecords(), zkPondFishDetailDOIPage.getTotal());
+        return queryWrapper;
     }
 
     @Override
     public List<ZkPondFishDetailDO> getZkPondFishDetailList(ZkPondFishDetailExportReqVO exportReqVO) {
+        if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(exportReqVO.getAddType())) {
+            QueryWrapper<ZkPondFishDetailDO> query = detailQuery(BeanUtils.toBean(exportReqVO, ZkPondFishDetailPageReqVO.class));
+            query.eq(exportReqVO.getZkPondFishId() != null, "zpfd.zk_pond_fish_id", exportReqVO.getZkPondFishId())
+                    .like(StringUtils.isNotBlank(exportReqVO.getPondName()), "zpfd.pond_name", exportReqVO.getPondName())
+                    .eq(exportReqVO.getFishNum() != null, "zpfd.fish_num", exportReqVO.getFishNum())
+                    .eq(exportReqVO.getUserId() != null, "zpfd.user_id", exportReqVO.getUserId())
+                    .eq(exportReqVO.getDeptId() != null, "zpfd.dept_id", exportReqVO.getDeptId())
+                    .eq(StringUtils.isNotBlank(exportReqVO.getFid()), "zpfd.fid", exportReqVO.getFid());
+            return zkPondFishDetailMapper.customPage(new Page<>(1, PageParam.PAGE_SIZE_NONE, false), query).getRecords();
+        }
         return zkPondFishDetailMapper.selectList(exportReqVO);
     }
 
@@ -151,7 +177,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
     @Override
     public List<ZkPondFishDetailDO> getByPondId(Long pondId) {
         QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.and(obj -> {
+        queryWrapper.eq("deleted", 0).and(obj -> {
             obj.eq("pond_id", pondId).or().eq("target_pond_id", pondId);
         });
         List<ZkPondFishDetailDO> detailDOS = zkPondFishDetailMapper.selectList(queryWrapper);
@@ -163,7 +189,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
     public List<ZkPondFishDetailDO> getByPondId(Long pondId, String addType) {
         QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq(!StringUtils.equals("0", addType), "add_type", addType);
-        queryWrapper.and(obj -> {
+        queryWrapper.eq("deleted", 0).and(obj -> {
             obj.eq("pond_id", pondId).or().eq("target_pond_id", pondId);
         });
         List<ZkPondFishDetailDO> detailDOS = zkPondFishDetailMapper.selectList(queryWrapper);
@@ -173,7 +199,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     @Override
     public List<ZkPondFishDetailDO> getListByPondIdsAndStatisticsType(Set<Long> pondIds, String addType, String statisticsType) {
-        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<ZkPondFishDetailDO>().eq("deleted", 0);
         queryWrapper.in("pond_id", pondIds).eq("statistics_type", statisticsType)
             .eq(!StringUtils.equals("0", addType), "add_type", addType);
         return zkPondFishDetailMapper.selectList(queryWrapper);
@@ -181,7 +207,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     @Override
     public List<ZkPondFishDetailDO> getListByPondIds(Set<Long> pondIds, String addType) {
-        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<ZkPondFishDetailDO>().eq("deleted", 0);
         queryWrapper.in("pond_id", pondIds).eq(!StringUtils.equals("0", addType), "add_type", addType);
         return zkPondFishDetailMapper.selectList(queryWrapper);
     }
@@ -197,7 +223,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
     @Override
     public List<ZkPondFishDetailDO> getRecentDayList(String addType, String dayStr) {
         List<Date> during = EasyDateUtil.dayStartAndEnd(dayStr);
-        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<ZkPondFishDetailDO>().eq("deleted", 0);
         queryWrapper.eq("add_type", addType)
                 .between("create_time", during.get(0), during.get(1));
 
@@ -207,7 +233,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
     @Override
     public List<ZkPondFishDetailDO> getRecentDayList(String addType) {
         QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("add_type", addType).orderByAsc("pond_id");
+        queryWrapper.eq("add_type", addType).eq("deleted", 0).orderByAsc("pond_id");
 
         return zkPondFishDetailMapper.selectList(queryWrapper);
     }
@@ -274,7 +300,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     @Override
     public ZkPondFishDetailDO getById(Long id) {
-        return zkPondFishDetailMapper.selectById(id);
+        return zkPondFishDetailMapper.selectOne(new QueryWrapper<ZkPondFishDetailDO>().eq("id", id).eq("deleted", 0));
     }
 
     @Override
@@ -298,7 +324,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
         // 1. 时间区间 只能一次范围，所有需要挨次查询
         for(String dayStr : createStrSet) {
             List<Date> dates = EasyDateUtil.dayStartAndEnd(dayStr);
-            QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
+            QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<ZkPondFishDetailDO>().eq("deleted", 0);
             queryWrapper.eq("add_type", addType)
                     .between("create_time", dates.get(0), dates.get(1));
             List<ZkPondFishDetailDO> tempList = zkPondFishDetailMapper.selectList(queryWrapper);
@@ -353,7 +379,7 @@ public class ZkPondFishDetailServiceImpl implements ZkPondFishDetailService {
 
     private List<ZkPondFishDetailDO> selectByPondIdAndLogDays(Long pondId, List<Date> sevenDayList, String addType) {
         QueryWrapper<ZkPondFishDetailDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("add_type", addType).eq("pond_id", pondId)
+        queryWrapper.eq("deleted", 0).eq("add_type", addType).eq("pond_id", pondId)
                 .between("create_time", sevenDayList.get(0), sevenDayList.get(1));
         return zkPondFishDetailMapper.selectList(queryWrapper);
     }

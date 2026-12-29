@@ -135,15 +135,30 @@ export function displayHealthPond(row, siteOptions) {
       (row.pondId != null && String(o.id) === String(row.pondId)) ||
       (row.pondDetailNum && (String(o.rawCode) === String(row.pondDetailNum) || String(o.value) === String(row.pondDetailNum)))
   )
-  return (hit && hit.label) || row.pondDetailNum || row.pondName || '-'
+  // 表格已有独立车间和系统列，完整级联标签会把最重要的池号挤到省略号后面。
+  return (hit && hit.pondName) || row.pondName || row.pondDetailNum || (hit && hit.label) || '-'
+}
+
+// 只用于死亡记录、死亡日志。多个字典标签可能归一成同一个界面名称，不能按字典顺序取首项。
+export function resolveDeathSpeciesCode(species, dicts, ponds) {
+  const name = String(species || '').trim()
+  if (!name) return null
+  const active = new Set((ponds || []).flatMap(row => String(row.fishTypes || '').split(/[,，]/).map(s => s.trim())))
+  const matches = (dicts || []).filter(d => d.label === name || normalizeSpeciesName(d.label || d.value) === name)
+  const visible = matches.filter(d => active.has(String(d.value)))
+  const choices = visible.length ? visible : matches
+  const hit = choices.find(d => d.label === name) || choices[0]
+  return hit ? hit.value : name
 }
 
 export function displayHealthSpecies(row, dictLabel) {
+  if (row && !row.fishTypes && !row.batchNumber && row.fishSpec === '种鱼') return '品种待核实'
   const label = dictLabel || (row && (row.fishName || row.fishTypeName || row.fishTypes)) || ''
   return normalizeSpeciesName(label) || label || '-'
 }
 
-export function displayHealthBatch(raw) {
+export function displayHealthBatch(raw, row) {
+  if (!raw && row && !row.fishTypes && row.fishSpec === '种鱼') return '来源待核实'
   if (raw == null || raw === '') return '-'
   return String(raw)
 }

@@ -25,8 +25,6 @@ import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.PondFis
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpaper.ZkPaperDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondfishdetail.ZkPondFishDetailDO;
 import cn.iocoder.yudao.module.fish.dal.dataobject.zkpondwarn.ZkPondWarnDO;
-import cn.iocoder.yudao.module.fish.service.custom.OutOrderProductService;
-import cn.iocoder.yudao.module.fish.service.zkpondfishdetail.ZkPondFishDetailService;
 import cn.iocoder.yudao.module.fish.service.zkpondwarn.ZkPondWarnService;
 import cn.iocoder.yudao.module.fish.util.WaterMetricParser;
 import cn.iocoder.yudao.module.fish.utils.DeptScopeSupport;
@@ -81,13 +79,7 @@ public class DaPingController {
     @Resource
     private ZkPondWarnService zkPondWarnService;
     @Resource
-    private ZkPondFishDetailService zkPondFishDetailService;
-    @Resource
-    private OutOrderProductService outOrderProductService;
-    @Resource
     private FishDetail2Node fishDetail2Node;
-    @Resource
-    private FishInfoTool fishInfoTool;
     @Resource
     private DaPingMapper daPingMapper;
     @Resource
@@ -792,7 +784,6 @@ public class DaPingController {
     @Parameter(name = "deptId", description = "基地id", required = false, example = "1024")
     @DataPermission(enable = false)
     public CommonResult<List<FishTree>> getFishBatch(@RequestParam(value = "deptId", required = false) String deptId) {
-        System.out.println("基地id=============>"+deptId);
         try {
             Long reqDeptId = null;
             if (StringUtils.isNotBlank(deptId)) {
@@ -802,108 +793,57 @@ public class DaPingController {
                     reqDeptId = null;
                 }
             }
-            List<Long> deptIds = deptScopeSupport.resolveDeptIds(reqDeptId);
-            if (deptScopeSupport.isDeniedScope(deptIds)) {
+            List<Long> deptIds = stockDepartments(reqDeptId);
+            if (deptIds != null && (deptIds.isEmpty() || deptScopeSupport.isDeniedScope(deptIds))) {
                 return success(Collections.emptyList());
             }
-            // 1. 获取投放记录 ==> tree2 origin data（按部门收窄）
-            List<ZkPondFishDetailDO> recentDayList = zkPondFishDetailService.getRecentDayList(PondFishDetailAddTypeEnum.ADD.getAddType());
-            recentDayList = filterPushDetailsByDept(recentDayList, deptIds);
-            if (EasyListUtil.isEmpty(recentDayList)) {
-                return success(Collections.emptyList());
-            }
-            Map<String, List<ZkPondFishDetailDO>> collect = recentDayList.stream().filter(obj -> StringUtils.isNotBlank(obj.getBatchNumber()))
-                    .collect(Collectors.groupingBy(ZkPondFishDetailDO::getBatchNumber));
-            Set<String> batchNumberSet = collect.keySet();
-            // 2. 找 父节点 信息 ==> tree1 data add
-            List<ErpPurchaseInItemDO> outOrderProductList = outOrderProductService.getListByRelationOrderNoSet(batchNumberSet);
-            if (EasyListUtil.isEmpty(outOrderProductList)) {
-                return success(Collections.emptyList());
-            }
-            List<FishTree> roots = new ArrayList<>();
-            for (ErpPurchaseInItemDO item : outOrderProductList) {
-                if (item == null || item.getErpProductDO() == null) {
-                    continue;
-                }
-                FishNode fishNode = new FishNode(item.getRelationOrderNo(), item.getRemainingInventory(), item.getErpProductDO().getStandard()).build_Purchase(item);
-                // String transferTime, String transferQuantity, String transferFishSpec
-                FishNodeDetail fishNodeDetail = new FishNodeDetail(EasyDateUtil.format(item.getCreateTime(), "yyyy.MM.dd"), item.getCount()+"", item.getErpProductDO().getStandard());
-                fishNode.build_fishNodeDetailList(fishNodeDetail);
-                FishTree fishTree = new FishTree().addRoot(fishNode);
-                roots.add(fishTree);
-                fishInfoTool.enhancerRoot(fishNode, collect);
-            }
-            // 3. 添加二级节点  ==> tree2 data add
-            for (FishTree fishTree : roots) {
-                String originBatchNumber = fishTree.getRoot().getOriginBatchNumber();
-                List<ZkPondFishDetailDO> detailDOS = collect.get(originBatchNumber);
-                fishDetail2Node.selectByFishDetail(detailDOS, fishTree);
-            }
-            // 4. 处理分池记录和分池节点指标信息填充 ==> tree3+ data add
-            fishDetail2Node.handleSplitByTrees(3, roots);
-            System.out.println(String.format("getFishBatch 9==================>roots:%s", JSON.toJSONString(roots)));
-            fishDetail2Node.normalEnhancer4TreeNodes(roots); // 节点信息汇总，son node向root汇总
+            long tenantId = TenantContextHolder.getRequiredTenantId();
+            List<ZkPondFishDetailDO> movements = daPingMapper.selectStockMovements(tenantId, deptIds);
+            Set<String> batches = movements.stream()
+                    .filter(d -> PondFishDetailAddTypeEnum.ADD.getAddType().equals(d.getAddType()))
+                    .map(ZkPondFishDetailDO::getBatchNumber).filter(StringUtils::isNotBlank)
+                    .collect(Collectors.toSet());
+            // 没有采购编号的真实投放也要保留，不能用其他批次代替。
+            List<ErpPurchaseInItemDO> purchases = batches.isEmpty() ? List.of()
+                    : daPingMapper.selectStockPurchases(tenantId, deptIds, batches);
+            List<FishTree> roots = fishDetail2Node.buildStockTrees(movements, purchases);
             // 5. 指标上升or下降（缓存失败不影响主流程）；缓存按部门隔离
             try {
-                handleUpOrDown(roots, deptScopeSupport.cacheScopeSuffix(deptIds));
+                handleUpOrDown(roots, tenantId + ":" + deptScopeSupport.cacheScopeSuffix(deptIds));
             } catch (Exception e) {
                 System.out.println("getFishBatch handleUpOrDown skip: " + e.getMessage());
             }
             roots = fishDetail2Node.treeNodesRemoveEmpty(roots);
             return success(roots == null ? Collections.emptyList() : roots);
         } catch (Exception e) {
-            e.printStackTrace();
-            // 不向普通用户抛权限/内部异常，保证页面可打开
-            return success(Collections.emptyList());
+            org.slf4j.LoggerFactory.getLogger(getClass()).error("存量分布加载失败", e);
+            return CommonResult.error(500, "存量分布加载失败，请稍后重试");
         }
     }
 
-    /**
-     * 投放明细按部门隔离：优先 detail.dept_id；缺失时回落鱼池 dept_id。
-     * deptIds == null 表示平台超管全站，不过滤。
-     */
-    private List<ZkPondFishDetailDO> filterPushDetailsByDept(List<ZkPondFishDetailDO> list, List<Long> deptIds) {
-        if (list == null || list.isEmpty()) {
-            return Collections.emptyList();
+    /** 基地管理员也可能使用 ke_admin，不能仅凭该角色就按全站查询。 */
+    List<Long> stockDepartments(Long requested) {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        if (userId == null) {
+            return DeptScopeSupport.DENIED_DEPT_IDS;
         }
-        if (deptIds == null) {
-            return list;
-        }
-        if (deptIds.isEmpty() || deptScopeSupport.isDeniedScope(deptIds)) {
-            return Collections.emptyList();
-        }
-        Set<Long> allow = new HashSet<>(deptIds);
-        Set<Long> missingPondIds = list.stream()
-                .filter(d -> d != null && (d.getDeptId() == null || d.getDeptId() <= 0) && d.getPondId() != null)
-                .map(ZkPondFishDetailDO::getPondId)
-                .collect(Collectors.toSet());
-        Map<Long, Long> pondDeptMap = Collections.emptyMap();
-        if (!missingPondIds.isEmpty()) {
-            try {
-                List<Map<String, Object>> rows = daPingMapper.selectPondDeptIds(new ArrayList<>(missingPondIds));
-                if (rows != null && !rows.isEmpty()) {
-                    pondDeptMap = new HashMap<>();
-                    for (Map<String, Object> row : rows) {
-                        if (row == null) continue;
-                        Object pid = row.get("id") != null ? row.get("id") : row.get("ID");
-                        Object did = row.get("deptId") != null ? row.get("deptId") : row.get("dept_id");
-                        if (pid == null || did == null) continue;
-                        pondDeptMap.put(((Number) pid).longValue(), ((Number) did).longValue());
-                    }
+        if (alarmPermissions.hasAnyRoles(userId, "ke_admin")
+                && !alarmPermissions.hasAnyRoles(userId, "admin", "super_admin", "super_administrator",
+                                                  "tenant_admin", "kede_caiwu")) {
+            DeptDataPermissionRespDTO scope = alarmPermissions.getDeptDataPermission(userId);
+            if (!Boolean.TRUE.equals(scope.getAll())) {
+                Set<Long> allowed = scope.getDeptIds();
+                // 兼容旧客户端误传的固定部门或车间编号，回落到本人实际获授权的部门。
+                if (requested == null || !allowed.contains(requested)) {
+                    return new ArrayList<>(allowed);
                 }
-            } catch (Exception ex) {
-                org.slf4j.LoggerFactory.getLogger(getClass()).warn("[getFishBatch] pond dept lookup {}", ex.getMessage());
+                List<Long> subtree = new ArrayList<>(alarmDepartments.getChildDeptIdListFromCache(requested));
+                subtree.add(requested);
+                subtree.retainAll(allowed);
+                return subtree;
             }
         }
-        Map<Long, Long> finalPondDeptMap = pondDeptMap;
-        return list.stream().filter(d -> {
-            if (d == null) return false;
-            Long did = d.getDeptId();
-            if (did == null || did <= 0) {
-                did = finalPondDeptMap.get(d.getPondId());
-            }
-            return did != null && allow.contains(did);
-        }).collect(Collectors.toList());
+        return deptScopeSupport.resolveDeptIds(requested);
     }
 
     public void handleUpOrDown(List<FishTree> roots) {

@@ -2,12 +2,21 @@ package cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail;
 
 import cn.iocoder.yudao.framework.common.base_api.fish.ZkPondFishDetailControllerApi;
 import cn.iocoder.yudao.framework.common.util.collection.MapUtils;
+import cn.iocoder.yudao.module.fish.dal.mysql.zkpond.ZkPondMapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.util.function.Supplier;
 import cn.iocoder.yudao.framework.common.util.easy.EasyBigDecimalUtil;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.framework.common.util.obj.CommonUtil;
 import cn.iocoder.yudao.framework.security.core.util.TokenUtil;
+import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
+import cn.iocoder.yudao.framework.tenant.core.util.TenantUtils;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import cn.iocoder.yudao.module.fish.controller.admin.fishsystemlog.tools.FishSystemLogTool;
 import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.ZkFishOperationLogController;
+import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.to.FishOperationLogTypeEnum;
+import cn.iocoder.yudao.module.fish.controller.admin.zkfishoperationlog.to.ListToAnalysisTool;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.schedule.SyncPondFishTypeSchedule;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.FishStatisticsTypeEnum;
 import cn.iocoder.yudao.module.fish.dal.dataobject.fishsystemlog.FishSystemLogDO;
@@ -110,10 +119,62 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     private ThreadPoolExecutor executor;
     @Autowired
     private SyncPondFishTypeSchedule syncPondFishTypeSchedule;
+    @Resource
+    private TransactionTemplate transactions;
+    @Resource
+    private ZkPondMapper pondMapper;
+    @Autowired
+    @Lazy
+    private ListToAnalysisTool deathAnalysis;
+
+    private static boolean death(String type) {
+        return PondFishDetailAddTypeEnum.DEAD.getAddType().equals(type);
+    }
+
+    // 业务明细、存量、批次和当天快照同一事务落库，提交后再刷新跨池统计，避免异步读到旧数据。
+    private <T> CommonResult<T> writeDeath(Long pondId, Supplier<CommonResult<T>> change) {
+        CommonResult<T> result = transactions.execute(status -> {
+            if (pondId == null || pondMapper.selectOne(new QueryWrapper<ZkPondDO>()
+                    .eq("id", pondId).eq("deleted", 0).last("FOR UPDATE")) == null) {
+                return CommonResult.error(400, "鱼池不存在或无权操作");
+            }
+            CommonResult<T> response = change.get();
+            if (!response.isSuccess()) {
+                status.setRollbackOnly();
+            } else {
+                syncPondFishTypeSchedule.refreshToday(TenantContextHolder.getRequiredTenantId(), List.of(pondId));
+            }
+            return response;
+        });
+        if (result != null && result.isSuccess()) refreshDeathStatistics(pondId, result);
+        return result;
+    }
+
+    void refreshDeathStatistics(Long pondId, CommonResult<?> result) {
+        try {
+            zkFishOperationLogController.genLog();
+        } catch (Exception ex) {
+            // 库存和明细已提交，统计异常不能让前端把成功的写入重试一遍。
+            log.warn("池 {} 死亡记录已保存，改为直接核对按池统计", pondId, ex);
+            try {
+                deathAnalysis.reconcilePondDeathLogs();
+            } catch (Exception retry) {
+                log.error("池 {} 死亡记录已保存，按池统计仍需刷新", pondId, retry);
+                result.put("statisticsWarning", "明细及存量已保存，统计待刷新，请勿重复提交");
+            }
+        }
+    }
 
     @PostMapping("/create")
     @Operation(summary = "创建鱼苗操作明细zk_pond_fish_detail")
     public CommonResult<Long> createZkPondFishDetail(@Valid @RequestBody ZkPondFishDetailCreateReqVO createReqVO) {
+        if (death(createReqVO.getAddType())) {
+            return writeDeath(createReqVO.getPondId(), () -> createDetail(createReqVO));
+        }
+        return createDetail(createReqVO);
+    }
+
+    private CommonResult<Long> createDetail(ZkPondFishDetailCreateReqVO createReqVO) {
         // 禁止未来日期录入，避免死亡/盘点链按时间错序导致存塘混乱
         if (createReqVO.getCreateTime() != null) {
             LocalDateTime endToday = LocalDateTime.now().toLocalDate().atTime(23, 59, 59);
@@ -144,7 +205,45 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
                     if (StringUtils.isBlank(createReqVO.getWorkshopName())) {
                         createReqVO.setWorkshopName(currentPond.getWorkshopName());
                     }
-                    if (StringUtils.isBlank(createReqVO.getBatchNumber()) && StringUtils.isNotBlank(currentPond.getBatchNumber())) {
+                    if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(createReqVO.getAddType())) {
+                        String batch = currentPond.getBatchNumber();
+                        if (StringUtils.isNotBlank(batch)) {
+                            // 混养池没有按批核实的死亡数时，保留原池的整组批次。
+                            if (StringUtils.isBlank(createReqVO.getBatchNumber())) {
+                                createReqVO.setBatchNumber(batch);
+                            } else if (!containsBatches(batch, createReqVO.getBatchNumber())) {
+                                return CommonResult.error(400, "批次与当前鱼池不一致，请重新选择鱼池");
+                            }
+                        }
+                        // 单批池的品种和商品必须能追到本池有效投放，不从上一池的表单值或其他池套用。
+                        String chosen = createReqVO.getBatchNumber();
+                        if (!StringUtils.containsAny(chosen, ',', '，')) {
+                            var latest = zkPondFishDetailService.list(new LambdaQueryWrapper<ZkPondFishDetailDO>()
+                                    .eq(ZkPondFishDetailDO::getDeleted, false)
+                                    .eq(ZkPondFishDetailDO::getPondId, currentPond.getId())
+                                    .eq(ZkPondFishDetailDO::getAddType, PondFishDetailAddTypeEnum.ADD.getAddType())
+                                    .eq(StringUtils.isNotBlank(batch), ZkPondFishDetailDO::getBatchNumber, chosen)
+                                    .le(ZkPondFishDetailDO::getCreateTime, createReqVO.getCreateTime() == null
+                                            ? LocalDateTime.now() : createReqVO.getCreateTime())
+                                    .orderByDesc(ZkPondFishDetailDO::getCreateTime, ZkPondFishDetailDO::getId)
+                                    .last("LIMIT 1"));
+                            if (!latest.isEmpty()) {
+                                ZkPondFishDetailDO source = latest.get(0);
+                                if (pendingStock(source)) {
+                                    if (StringUtils.isNotBlank(chosen)) {
+                                        return CommonResult.error(400, "投放来源待核实，不能在死亡记录中指定采购批次");
+                                    }
+                                    retainPendingSource(createReqVO, source);
+                                } else if (StringUtils.isBlank(chosen) || Objects.equals(chosen, source.getBatchNumber())) {
+                                    applyDeathSource(createReqVO, source);
+                                } else {
+                                    return CommonResult.error(400, "批次与该池投放记录不一致");
+                                }
+                            }
+                        }
+                        createReqVO.setDeptId(currentPond.getDeptId());
+                        createReqVO.setTenantId(TenantContextHolder.getRequiredTenantId());
+                    } else if (StringUtils.isBlank(createReqVO.getBatchNumber()) && StringUtils.isNotBlank(currentPond.getBatchNumber())) {
                         String firstBatch = currentPond.getBatchNumber().split("[,，]")[0].trim();
                         if (StringUtils.isNotBlank(firstBatch)) {
                             createReqVO.setBatchNumber(firstBatch);
@@ -158,6 +257,16 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
                             ? currentPond.getFishNum()
                             : (currentPondFish != null && currentPondFish.getFishNum() != null ? currentPondFish.getFishNum() : 0L);
                     long opFishNum = createReqVO.getFishNum() != null ? createReqVO.getFishNum() : 0L;
+                    if (death(createReqVO.getAddType())) {
+                        if (currentPondFish == null || !Objects.equals(currentPondFish.getFishNum(), authHistory)) {
+                            return CommonResult.error(400, "请先核对存塘数量");
+                        }
+                        if (opFishNum <= 0 || opFishNum > authHistory) {
+                            return CommonResult.error(400, "死亡数量应为正整数且不能超过存塘数量");
+                        }
+                        createReqVO.setZkPondFishId(currentPondFish.getId());
+                        createReqVO.setInventoryFishNum(Math.toIntExact(authHistory));
+                    }
                     createReqVO.setHistoryFishNum((int) authHistory);
                     if (StringUtils.equals(PondFishDetailAddTypeEnum.ADD.getAddType(), createReqVO.getAddType())
                             || StringUtils.equals(PondFishDetailAddTypeEnum.ADJUST_UP.getAddType(), createReqVO.getAddType())) {
@@ -176,18 +285,30 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
                 }
             } catch (Exception e) {
                 log.warn("[createZkPondFishDetail] backfill pond info failed for pondId={}: {}", createReqVO.getPondId(), e.getMessage());
+                if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(createReqVO.getAddType())) {
+                    return CommonResult.error(500, "无法核对鱼池信息，死亡记录未保存");
+                }
             }
         }
         // 1. 添加数据
         ZkPondFishDetailDO zkPondFishDetail = zkPondFishDetailService.createZkPondFishDetail(createReqVO);
         CommonUtil.copyPropertiesIgnoreNull(createReqVO, zkPondFishDetail);
         zkPondFishDetail.setFishName(createReqVO.getFishName());
+        if (death(zkPondFishDetail.getAddType())) {
+            zkPondFishService.updateDead(zkPondFishDetail, -zkPondFishDetail.getFishNum());
+            FishSystemLogTool.gen(new FishSystemLogDO(zkPondFishDetail.getPondDetailNum(), "创建鱼苗操作明细zk_pond_fish_detail",
+                    JSON.toJSONString(zkPondFishDetail), null, null, null).setRemark(zkPondFishDetail.selectOperationName()));
+            return success(zkPondFishDetail.getId());
+        }
         // 2. 同步数据到 存塘鱼苗统计
         ZkPondFishDO zkPondFishDO = syncData_ZkPondFishDO( zkPondFishDetail);
         // 3. 同步 数据到明细
         zkPondFishDetailService.customUpdate(zkPondFishDetail.build_zkPondFishId(zkPondFishDO.getId()));
         // 4. 同步批次数据
-        fishDetailToBatchTool.syncDataToBatchNumber(zkPondFishDetail);
+        if (StringUtils.isNotBlank(zkPondFishDetail.getBatchNumber())
+                && !StringUtils.containsAny(zkPondFishDetail.getBatchNumber(), ',', '，')) {
+            fishDetailToBatchTool.syncDataToBatchNumber(zkPondFishDetail);
+        }
         // 5. 操作完成 以后 同步 统计日志
         zkFishOperationLogController.genLog();
         // 同步操作日志，方便追踪问题，后续可注释
@@ -197,11 +318,48 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
         return success(zkPondFishDetail.getId());
     }
 
-    /**
-     * 开启异步 同步处理 投放、销售、分池、死亡的 数据统计
-     */
+    static void applyDeathSource(ZkPondFishDetailBaseVO request, ZkPondFishDetailDO source) {
+        request.setBatchNumber(source.getBatchNumber());
+        request.setProductNo(source.getProductNo());
+        request.setFishTypes(source.getFishTypes());
+        request.setFishName(source.getFishName());
+        request.setSupplierId(source.getSupplierId());
+        request.setSupplier(source.getSupplier());
+        request.setSupplierAddress(source.getSupplierAddress());
+        String spec = source.getFishSpec();
+        if (StringUtils.isBlank(request.getFishSpec()) || request.getFishSpec().trim().matches("0+(\\.0+)?")
+                || (StringUtils.isNotBlank(spec) && !StringUtils.containsAny(spec, "0123456789"))) {
+            request.setFishSpec(spec);
+        }
+    }
+
+    static boolean containsBatches(String pond, String selected) {
+        var batches = Arrays.stream(pond.split("[,，]")).map(String::trim).filter(StringUtils::isNotBlank).toList();
+        return Arrays.stream(selected.split("[,，]", -1)).map(String::trim).allMatch(batches::contains);
+    }
+
+    static boolean pendingStock(ZkPondFishDetailDO detail) {
+        return StringUtils.isBlank(detail.getBatchNumber()) && StringUtils.isBlank(detail.getFishTypes())
+                && StringUtils.contains(detail.getRemark(), "来源待核实");
+    }
+
+    static void retainPendingSource(ZkPondFishDetailBaseVO request, ZkPondFishDetailDO source) {
+        request.setBatchNumber(null);
+        request.setProductNo(null);
+        request.setFishTypes(null);
+        request.setFishName(source.getFishName());
+        request.setFishSpec(source.getFishSpec());
+        request.setSupplierId(null);
+        request.setSupplier(null);
+        request.setSupplierAddress(null);
+        if (!StringUtils.contains(request.getRemark(), "来源待核实")) {
+            request.setRemark(StringUtils.defaultString(request.getRemark()) + " 来源待核实");
+        }
+    }
+
     public void syncStatic() {
-        CompletableFuture.runAsync(() -> syncPondFishTypeSchedule.scheduleMethod(), executor);
+        Long tenant = TenantContextHolder.getRequiredTenantId();
+        CompletableFuture.runAsync(() -> TenantUtils.execute(tenant, syncPondFishTypeSchedule::scheduleMethod), executor);
     }
 
     // 添加投喂鱼苗明细，同时同步数据到 存塘鱼苗统计
@@ -215,11 +373,17 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
         } else {
             // 不为空，直接更新就好了
             OperationForFishTool.parseUpdate(zkPondFishDetail, zkPondFishDO);
-            zkPondFishService.customUpdate(zkPondFishDO.update_detailJson(zkPondFishDetail).build_batchNumber(zkPondFishDetail.getBatchNumber()));
+            zkPondFishDO.update_detailJson(zkPondFishDetail);
+            if (!PondFishDetailAddTypeEnum.DEAD.getAddType().equals(zkPondFishDetail.getAddType())) {
+                zkPondFishDO.build_batchNumber(zkPondFishDetail.getBatchNumber());
+            }
+            zkPondFishService.customUpdate(zkPondFishDO);
         }
         // 2. 更新 zk_pond 数据
+        String pondBatch = PondFishDetailAddTypeEnum.DEAD.getAddType().equals(zkPondFishDetail.getAddType())
+                ? zkPondFishDO.getBatchNumber() : zkPondFishDetail.getBatchNumber();
         zkPondService.customUpdateById(new ZkPondDO(zkPondFishDO.getPondId(), zkPondFishDO.getFishNum(),
-                zkPondFishDetail.getBatchNumber()).build_fishTypes(zkPondFishDO.getFishTypes())
+                pondBatch).build_fishTypes(zkPondFishDO.getFishTypes())
                 .build_fishSpec(zkPondFishDO.getCurrFishSpec()));
         // 3. 如果是分池， 目标塘需要更新数据
         if(StringUtils.equals(PondFishDetailAddTypeEnum.SPLIT.getAddType(), zkPondFishDetail.getAddType())) {
@@ -230,7 +394,9 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
             // 1:投放; 同步鱼苗数据到 erp_purchase_in_items(通过 zk_pond_fish_detail.batch_number=erp_purchase_in_items.relation_order_no)
             outOrderProductService.update_remainingInventory(zkPondFishDetail.getBatchNumber(), zkPondFishDetail.getRemainingInventory(), zkPondFishDetail.getFishNum());
         } else { // -1:销售;-2:死亡; zk_pond_fish_detail_add_type 需要更新pl_product库存数量
-            productService.updateStoreByProductNo(zkPondFishDetail.getProductNo(), zkPondFishDetail.getFishNum());
+            if (StringUtils.isNotBlank(zkPondFishDetail.getProductNo())) {
+                productService.updateStoreByProductNo(zkPondFishDetail.getProductNo(), zkPondFishDetail.getFishNum());
+            }
             if(StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), zkPondFishDetail.getAddType())) { // 死亡
             } else if(StringUtils.equals(PondFishDetailAddTypeEnum.SALE.getAddType(), zkPondFishDetail.getAddType())) { // 销售
             }
@@ -284,7 +450,16 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
     @PutMapping("/update")
     @Operation(summary = "更新鱼苗操作明细zk_pond_fish_detail")
     public CommonResult<Boolean> updateZkPondFishDetail(@Valid @RequestBody ZkPondFishDetailUpdateReqVO updateReqVO) {
-        // 0. 获取原值
+        ZkPondFishDetailDO record = zkPondFishDetailService.getById(updateReqVO.getId());
+        if (record == null) return CommonResult.error(400, "明细已删除或不存在");
+        if (death(record.getAddType())) {
+            return writeDeath(record.getPondId(), () -> updateDetail(updateReqVO));
+        }
+        if (death(updateReqVO.getAddType())) return CommonResult.error(400, "不能将其他操作改为死亡记录");
+        return updateDetail(updateReqVO);
+    }
+
+    private CommonResult<Boolean> updateDetail(ZkPondFishDetailUpdateReqVO updateReqVO) {
         ZkPondFishDetailDO origin = zkPondFishDetailService.getById(updateReqVO.getId());
         if (origin == null) {
             return success(false);
@@ -298,10 +473,40 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
         if (updateReqVO.getWorkshopId() == null) updateReqVO.setWorkshopId(origin.getWorkshopId());
         if (StringUtils.isBlank(updateReqVO.getWorkshopName())) updateReqVO.setWorkshopName(origin.getWorkshopName());
         if (StringUtils.isBlank(updateReqVO.getBatchNumber())) updateReqVO.setBatchNumber(origin.getBatchNumber());
+        if (PondFishDetailAddTypeEnum.DEAD.getAddType().equals(origin.getAddType()) && pendingStock(origin)) {
+            if (!Objects.equals(origin.getPondId(), updateReqVO.getPondId()) || StringUtils.isNotBlank(updateReqVO.getBatchNumber())) {
+                return CommonResult.error(400, "来源待核实，请先核实投放记录");
+            }
+            retainPendingSource(updateReqVO, origin);
+        }
         if (updateReqVO.getDeptId() == null) updateReqVO.setDeptId(origin.getDeptId());
 
         long oldFish = origin.getFishNum() == null ? 0L : origin.getFishNum();
         long newFish = updateReqVO.getFishNum() == null ? oldFish : updateReqVO.getFishNum();
+        if (death(origin.getAddType())) {
+            if (!death(updateReqVO.getAddType()) || !Objects.equals(origin.getPondId(), updateReqVO.getPondId())
+                    || !Objects.equals(origin.getBatchNumber(), updateReqVO.getBatchNumber())) {
+                return CommonResult.error(400, "死亡修正不能变更鱼池、批次或操作类型");
+            }
+            if (updateReqVO.getCreateTime() != null && updateReqVO.getCreateTime().toLocalDate().isAfter(java.time.LocalDate.now())) {
+                return CommonResult.error(400, "不能录入未来日期");
+            }
+            var fish = zkPondFishService.getByPondId(origin.getPondId());
+            if (fish == null || newFish <= 0 || newFish > fish.getFishNum() + oldFish
+                    || (origin.getHistoryFishNum() != null && newFish > origin.getHistoryFishNum())) {
+                return CommonResult.error(400, "死亡数量应为正整数且不能超过可用鱼数");
+            }
+            updateReqVO.setHistoryFishNum(origin.getHistoryFishNum());
+            updateReqVO.setInventoryFishNum(origin.getInventoryFishNum());
+            updateReqVO.setDeptId(origin.getDeptId());
+            updateReqVO.setTenantId(origin.getTenantId());
+            updateReqVO.setZkPondFishId(origin.getZkPondFishId());
+            updateReqVO.setFishSpec(origin.getFishSpec());
+            applyDeathSource(updateReqVO, origin);
+            updateReqVO.setOriginData(oldFish);
+            updateReqVO.setDifferenceData(newFish - oldFish);
+            updateReqVO.setChangeRatio(null);
+        }
         if (updateReqVO.getOriginData() == null) {
             updateReqVO.setOriginData(oldFish);
         }
@@ -332,14 +537,18 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
         }
         updateObj.setDifferenceData(differenceData).setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
         updateFishDetail(updateObj.build_addType(updateReqVO.getAddType()));
+        if (death(origin.getAddType()) && origin.getCreateTime() != null && updateObj.getCreateTime() != null
+                && !origin.getCreateTime().toLocalDate().equals(updateObj.getCreateTime().toLocalDate())) {
+            invalidateRemovedDeath(origin);
+        }
         // 2. 同步到修正记录
         zkDataReviseService.customInsert(updateReqVO);
-        // 3. 操作完成 以后 同步 统计日志
-        zkFishOperationLogController.genLog();
+        // 3. 死亡记录在事务提交后由 writeDeath 刷新。
+        if (!death(origin.getAddType())) zkFishOperationLogController.genLog();
         // 同步操作日志，方便追踪问题，后续可注释
         FishSystemLogTool.gen(new FishSystemLogDO(updateReqVO.getPondDetailNum(), "更新鱼苗操作明细zk_pond_fish_detail", JSON.toJSONString(origin), JSON.toJSONString(updateObj), null, null)
                 .setRemark(updateObj.selectOperationName()));
-        syncStatic();
+        if (!death(origin.getAddType())) syncStatic();
 
         return success(true);
     }
@@ -379,10 +588,68 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
         return updateZkPondFishDetail(updateReqVO);
     }
 
+    // 清掉某一维度当天最后一条死亡后，增量计算不会再收到该分组。
+    // 只作废确实已空的分组；按池行继续由对账保留，零死亡日也能显示存量。
+    void invalidateRemovedDeath(ZkPondFishDetailDO removed) {
+        if (removed.getCreateTime() == null) return;
+        var day = removed.getCreateTime().toLocalDate();
+        var affected = zkFishOperationLogService.getByLogDay(day.toString()).stream()
+                .filter(row -> sameDeathGroup(row, removed)).toList();
+        if (affected.isEmpty()) return;
+        var remaining = zkPondFishDetailService.list(new LambdaQueryWrapper<ZkPondFishDetailDO>()
+                .eq(ZkPondFishDetailDO::getDeleted, false)
+                .eq(ZkPondFishDetailDO::getAddType, PondFishDetailAddTypeEnum.DEAD.getAddType())
+                .ge(ZkPondFishDetailDO::getCreateTime, day.atStartOfDay())
+                .lt(ZkPondFishDetailDO::getCreateTime, day.plusDays(1).atStartOfDay()));
+        var empty = new ArrayList<ZkFishOperationLogDO>();
+        ZkPondFishDetailDO recalculate = null;
+        for (var row : affected) {
+            var match = remaining.stream().filter(detail -> sameDeathGroup(row, detail)).findFirst();
+            if (match.isPresent()) {
+                recalculate = match.get();
+            } else {
+                row.setDeleted(true);
+                empty.add(row);
+            }
+        }
+        if (!empty.isEmpty()) zkFishOperationLogService.customUpdateBatch(empty);
+        if (recalculate != null) {
+            // StatisticsComponent 以未统计行的日期为入口，再加载该日的全部有效死亡。
+            recalculate.setStatisticsType(FishStatisticsTypeEnum.NOT_STATISTICS.getStatisticsType());
+            zkPondFishDetailService.customUpdate(recalculate);
+        }
+    }
+
+    private static boolean sameDeathGroup(ZkFishOperationLogDO row, ZkPondFishDetailDO detail) {
+        if (!Objects.equals(row.getTenantId(), detail.getTenantId())
+                || !Objects.equals(row.getDeptId(), detail.getDeptId())) return false;
+        String type = row.getLogType();
+        if (FishOperationLogTypeEnum.BATCH.getLogType().equals(type)) {
+            return StringUtils.isNotBlank(detail.getBatchNumber()) && detail.getBatchNumber().equals(row.getBatchNumber());
+        }
+        if (FishOperationLogTypeEnum.WORKSHOP.getLogType().equals(type)) {
+            return detail.getWorkshopId() != null && detail.getWorkshopId().equals(row.getWorkshopId());
+        }
+        return FishOperationLogTypeEnum.SYSTEM.getLogType().equals(type)
+                && StringUtils.isNotBlank(detail.getPondNum()) && detail.getPondNum().equals(row.getPondNum());
+    }
+
     @DeleteMapping("/delete")
     @Operation(summary = "删除鱼苗操作明细zk_pond_fish_detail")
     @Parameter(name = "id", description = "编号", required = true)
     public CommonResult<Boolean> deleteZkPondFishDetail(@RequestParam("id") Long id) {
+        ZkPondFishDetailDO record = zkPondFishDetailService.getById(id);
+        if (record == null) return success(true);
+        if (death(record.getAddType())) {
+            return writeDeath(record.getPondId(), () -> {
+                ZkPondFishDetailDO deleted = zkPondFishDetailService.deleteZkPondFishDetail(id);
+                zkPondFishService.updateDead(deleted, deleted.getFishNum());
+                invalidateRemovedDeath(deleted);
+                FishSystemLogTool.gen(new FishSystemLogDO(deleted.getPondDetailNum(), LogRecordConstants.DELETE_POND_FISH_DETAIL,
+                        JSON.toJSONString(deleted), null, null, null).setRemark(deleted.selectOperationName()));
+                return success(true);
+            });
+        }
         // 1. 删除数据
         ZkPondFishDetailDO zkPondFishDetailDO = zkPondFishDetailService.deleteZkPondFishDetail(id);
         if (zkPondFishDetailDO == null) {
@@ -412,7 +679,9 @@ public class ZkPondFishDetailController implements ZkPondFishDetailControllerApi
             // 1:投放; 同步鱼苗数据到 erp_purchase_in_items(通过 zk_pond_fish_detail.batch_number=erp_purchase_in_items.relation_order_no)
             outOrderProductService.update_remainingInventory(zkPondFishDetailDO.getBatchNumber(), zkPondFishDetailDO.getRemainingInventory(), -zkPondFishDetailDO.getFishNum());
         } else { // -1:销售;-2:死亡; zk_pond_fish_detail_add_type 需要更新pl_product库存数量
-            productService.updateStoreByProductNo(zkPondFishDetailDO.getProductNo(), -zkPondFishDetailDO.getFishNum());
+            if (StringUtils.isNotBlank(zkPondFishDetailDO.getProductNo()) && !"0".equals(zkPondFishDetailDO.getProductNo())) {
+                productService.updateStoreByProductNo(zkPondFishDetailDO.getProductNo(), -zkPondFishDetailDO.getFishNum());
+            }
             if(StringUtils.equals(PondFishDetailAddTypeEnum.DEAD.getAddType(), currAddType)) { // 死亡 需要 还原 zk_fish_operation_log 中统计值
                 Map<String, List<ZkFishOperationLogDO>> updateRes = zkFishOperationLogService.handleFishDetailReverse(zkPondFishDetailDO);
                 log.warn("【{}】middle , 删除数据后，因为是死亡，需要同步zk_fish_operation_log，同步结果：{}", LogRecordConstants.DELETE_POND_FISH_DETAIL, JSON.toJSONString(updateRes));

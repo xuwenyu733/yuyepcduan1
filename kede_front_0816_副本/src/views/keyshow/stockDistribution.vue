@@ -7,6 +7,10 @@
 
     <div class="page-hero">
       <h1>存量分布</h1>
+      <p v-if="fishTreeList.length" class="stock-summary">
+        {{ stockSummary.batches }} 个采购批次 · {{ stockSummary.ponds }} 个鱼池 · 合计
+        <strong>{{ stockSummary.count.toLocaleString('zh-CN') }} 尾</strong>
+      </p>
     </div>
 
 
@@ -26,10 +30,10 @@
         :id="'sd-root-' + index"
         @click="openDetail(item.root, true)"
       >
-        <div class="node-title">{{ (item.root && item.root.batchNumber) || '-' }}#批次鱼苗</div>
-        <div class="node-data2" v-if="item.root && item.root.batchNumberInfo">
+        <div class="node-title">{{ groupTitle(item.root) }}</div>
+        <div class="node-data2" v-if="groupCaption(item.root)">
           <div class="data-item1">
-            <span class="data-value1">{{ item.root.batchNumberInfo }}</span>
+            <span class="data-value1">{{ groupCaption(item.root) }}</span>
           </div>
         </div>
         <div class="node-data1">
@@ -146,6 +150,21 @@ export default {
     }
   },
   computed: {
+    stockSummary() {
+      const batches = new Set()
+      const ponds = new Set()
+      let count = 0
+      this.fishTreeList.forEach(tree => {
+        const root = tree.root || {}
+        const numbers = root.sourceBatchNumbers || [root.originBatchNumber || root.batchNumber]
+        numbers.filter(Boolean).forEach(number => batches.add(number))
+        this.childLevels(tree).forEach(level => level.list.forEach(node => {
+          if (node.pondId != null) ponds.add(String(node.pondId))
+        }))
+        count += Number(root.realTimeStoragePool) || 0
+      })
+      return { batches: batches.size, ponds: ponds.size, count }
+    },
     detailSections() {
       const node = this.detailNode
       if (!node) return []
@@ -155,14 +174,28 @@ export default {
       const transfers = detail.transferPoList || []
       if (transfers.length) {
         transfers.forEach((obj, i) => {
+          if (obj.addType === '2') {
+            sections.push({
+              title: '补苗 / 盘点调增',
+              rows: [
+                { label: '调增时间', value: obj.transferTime || '-' },
+                { label: '调增数量', value: this.numFormat(obj.transferFishNum, '尾') },
+                { label: '规格', value: this.specFormat(obj.transferFishSpecText) },
+                { label: '来源', value: '待核实' }
+              ]
+            })
+            return
+          }
           const str = obj.splitPondDetailNum ? `${obj.splitPondDetailNum}分池转入` : '分池转入'
           sections.push({
             title: transfers.length > 1 ? `转入信息 #${i + 1}` : '转入信息',
             rows: [
+              ...(node.sourceKind === 'MIXED' && obj.batchNumber
+                ? [{ label: '采购批次', value: obj.batchNumber }] : []),
               { label: '转入时间', value: obj.transferTime || '-' },
               { label: '转入数量', value: this.numFormat(obj.transferFishNum, '尾') },
               { label: '转入重量', value: this.numFormat(obj.transferFishWeight, 'Kg') },
-              { label: '转入规格', value: this.numFormat(obj.transferFishSpec, 'g/尾') },
+              { label: '转入规格', value: this.specFormat(obj.transferFishSpecText || obj.transferFishSpec) },
               { label: '转入饵料系数', value: obj.transferBaitCoefficient > 0 ? obj.transferBaitCoefficient : '1.1' },
               { label: `转入${obj.addType == '-3' ? '三日' : '七日'}死亡量`, value: obj.transferSevenDayMortalityRate != null ? obj.transferSevenDayMortalityRate : '-' },
               { label: `转入${obj.addType == '-3' ? '三日' : '七日'}死亡率`, value: this.percentFormat(obj.transferSevenDayMortalityRatePer) },
@@ -176,7 +209,7 @@ export default {
           rows: [
             { label: '转入时间', value: detail.transferTime || '-' },
             { label: '转入数量', value: this.numFormat(detail.transferFishNum, '尾') },
-            { label: '转入规格', value: this.numFormat(detail.transferFishSpec, 'g/尾') }
+            { label: '转入规格', value: this.specFormat(detail.transferFishSpec) }
           ]
         })
       }
@@ -184,7 +217,7 @@ export default {
       sections.push({
         title: '养殖统计',
         rows: [
-          { label: '打样规格', value: this.numFormat(detail.avgSpecifications || node.fishSpec, 'g/尾') },
+          { label: '打样规格', value: this.specFormat(detail.avgSpecifications || node.fishSpec) },
           { label: '累计投喂量', value: this.numFormat(detail.accumulatedFeedingAmount != null ? detail.accumulatedFeedingAmount : node.accumulatedFeedingAmount, 'Kg') },
           { label: '累计死亡量', value: this.numFormat(detail.accumulativeDeathToll != null ? detail.accumulativeDeathToll : node.accumulativeDeathToll, '尾') },
           { label: '饵料系数', value: (detail.feedCoefficient > 0 ? detail.feedCoefficient : (node.avgBaitCoefficient > 0 ? node.avgBaitCoefficient : '1.1')) },
@@ -200,7 +233,7 @@ export default {
           { label: '累计增重', value: this.numFormat(node.accumulatedWeightGain, 'Kg') },
           { label: '死亡率', value: this.percentFormat(node.mortalityRate) },
           { label: '成活率', value: this.percentFormat(node.survivalRate) },
-          { label: '规格', value: node.fishSpec != null ? `${node.fishSpec}g/尾` : '-' },
+          { label: '规格', value: this.specFormat(node.fishSpec) },
           { label: '密度', value: node.fishDensity > 0 ? `${node.fishDensity}kg/m³` : '-' },
           { label: '今日投喂量', value: this.numFormat(node.feedCount, 'Kg'), highlight: true },
           { label: '今日死亡量', value: this.numFormat(node.deadCount, '尾'), highlight: true }
@@ -225,6 +258,18 @@ export default {
     this.clearTreeLines()
   },
   methods: {
+    groupTitle(root) {
+      if (!root) return '-'
+      if (root.sourceKind === 'PENDING') return '来源待核实'
+      if (root.sourceKind === 'MIXED') return '混批存量 · ' + root.sourceBatchNumbers.join(' + ')
+      return (root.originBatchNumber || root.batchNumber || '-') + ' · 采购批次'
+    },
+    groupCaption(root) {
+      if (!root) return ''
+      if (root.sourceKind === 'PENDING') return '当前存量已计入合计，采购批次和品种待核实。补苗或盘点调增见鱼池明细。'
+      if (root.sourceKind === 'MIXED') return '同池有多个投放批次。按池统计一次，单批存量不含此池。'
+      return root.batchNumberInfo || ''
+    },
     goBack() {
       if (window.history.length > 1) this.$router.back()
       else this.$router.push('/index_daping3')
@@ -302,6 +347,11 @@ export default {
       const text = Number.isInteger(n) ? String(n) : n.toFixed(2)
       return `${text}${unit || ''}`
     },
+    specFormat(value) {
+      const text = String(value == null ? '' : value).trim()
+      if (!Number.isFinite(Number(text))) return text
+      return Number(text) > 0 ? `${text}g/尾` : '-'
+    },
     trendChange(val, trend, unit) {
       if (!val) return null
       const arrow = trend === 'up' ? ' ↑' : ' ↓'
@@ -355,7 +405,7 @@ export default {
           value: di.survivalRate != null ? `${(Number(di.survivalRate) * 100).toFixed(2)}%` : '',
           ring: this.survivalRing(di.survivalRate)
         },
-        { label: '规格', value: di.fishSpec != null ? `${di.fishSpec}g/尾` : '-' },
+        { label: '规格', value: this.specFormat(di.fishSpec) },
         { label: '密度', value: di.fishDensity ? `${di.fishDensity}kg/m³` : '' },
         {
           label: '今日投喂量',
@@ -393,17 +443,17 @@ export default {
       this.detailNode = node
       this.detailIsRoot = !!isRoot
       this.detailTitle = isRoot
-        ? `${node.batchNumber || ''}#批次养殖数据`
+        ? this.groupTitle(node)
         : `${this.pondTitle(node)} 养殖数据`
       this.detailOpen = true
     },
     async loadData() {
       this.loading = true
       try {
-        const user = (this.$store && this.$store.getters && this.$store.getters.user) || {}
-        const deptId = (this.$route.query && (this.$route.query.deptId || this.$route.query.workshopId)) ||
-          user.deptId ||
-          '1'
+        // Vuex 暴露的是 getters.deptId。基地管理员默认取本部门，平台账号不强加部门。
+        const { deptId: ownDeptId, roles = [] } = this.$store.getters
+        const platform = roles.some(role => /^(admin|super_admin|super_administrator|tenant_admin|kede_caiwu)$/i.test(role))
+        const deptId = this.$route.query.deptId || (!platform && ownDeptId)
         const res = await getFishBatch(deptId ? { deptId: String(deptId) } : {})
         // request 拦截器成功时返回整个 CommonResult，或已解包 data
         let list = []
@@ -510,6 +560,10 @@ export default {
   color: #3b6b8c;
   font-size: 14px;
 }
+.stock-summary strong {
+  color: #075985;
+  font-variant-numeric: tabular-nums;
+}
 .empty-box {
   position: relative;
   z-index: 1;
@@ -542,6 +596,7 @@ export default {
   box-shadow: 0 15px 35px rgba(0, 160, 233, 0.3);
 }
 .node-title {
+  overflow-wrap: anywhere;
   font-size: 18px;
   font-weight: 700;
   color: #0A2A55;

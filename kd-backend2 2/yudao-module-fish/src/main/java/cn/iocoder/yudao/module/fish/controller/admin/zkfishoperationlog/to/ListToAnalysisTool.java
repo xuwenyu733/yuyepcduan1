@@ -79,6 +79,13 @@ public class ListToAnalysisTool {
                 .map(ZkPondFishDetailDO::build_createStr)
                 .filter(obj -> obj.getCreateStr() != null)
                 .collect(Collectors.groupingBy(ZkPondFishDetailDO::getCreateStr));
+        // 明细只存系统编号，按池汇总必须保留实际系统 ID，否则新记的死亡在系统筛选下不可见。
+        Set<Long> pondIds = list.stream().map(ZkPondFishDetailDO::getPondId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, Long> systemIds = new HashMap<>();
+        for (ZkPondDO pond : zkPondService.getZkPondList(pondIds)) {
+            if (!Boolean.TRUE.equals(pond.getDeleted())) systemIds.put(pond.getId(), pond.getPondSystemId());
+        }
         // 2. 执行统计
         for(String dayStr : day2list.keySet()) {
             // 2.1 分析
@@ -87,6 +94,7 @@ public class ListToAnalysisTool {
             List<ZkFishOperationLogDO> workshopRes = workshopAnalysisExecute(dayStr, tempList);
             List<ZkFishOperationLogDO> systemRes = systemAnalysisExecute(dayStr, tempList);
             List<ZkFishOperationLogDO> pondRes = pondAnalysisExecute(dayStr, tempList);
+            pondRes.forEach(row -> row.setPondSystemId(systemIds.get(row.getPondId())));
             // 2.2 汇总
             res.addAll(batchRes);
             res.addAll(workshopRes);
@@ -197,6 +205,11 @@ public class ListToAnalysisTool {
     }
 
     public Integer syncNewData(List<ZkFishOperationLogDO> res) {
+        // 今日的密度、成本、投喂和规格不能回写到补算的历史记录。
+        if (EasyListUtil.isNotEmpty(res)) {
+            String today = LocalDate.now().toString();
+            res = res.stream().filter(row -> today.equals(row.getLogDay())).toList();
+        }
         if(EasyListUtil.isEmpty(res)) {
             reconcilePondDeathLogs();
             return 0;
@@ -215,7 +228,12 @@ public class ListToAnalysisTool {
             AtomicReference<Boolean> flag = new AtomicReference<>(false);
             // 1.3 存塘 信息 补充
             MapUtils.findAndThen(pondMap, detail.getPondId(), curr -> {
-                detail.build_fishDensity(curr.getPondScale(), Long.parseLong(curr.getFishNum()+""), curr.getFishSpec()).setFishSpec(curr.getFishSpec()+"");
+                detail.build_fishDensity(curr.getPondScale(), Long.parseLong(curr.getFishNum()+""), curr.getFishSpec());
+                // 主档的 0 代表未录入克重，不能覆盖明细中“种鱼”等文字规格。
+                if (curr.getFishSpec() != null && curr.getFishSpec().signum() > 0
+                        && missingSpec(detail.getFishSpec())) {
+                    detail.setFishSpec(curr.getFishSpec().toPlainString());
+                }
                 detail.build_other3(curr.getAccumulateFeedCount(), curr.selectRadio(), curr.getBiologyCost()).setPondDetailNum(curr.getPondDetailNum());
                 flag.set(true);
             });
@@ -397,6 +415,10 @@ public class ListToAnalysisTool {
                         "MAX(CASE WHEN add_type = '-2' THEN fish_types ELSE NULL END) AS dead_types, " +
                         "MAX(CASE WHEN add_type = '-2' THEN product_no ELSE NULL END) AS dead_product_no, " +
                         "MAX(CASE WHEN add_type = '-2' THEN batch_number ELSE NULL END) AS dead_batch, " +
+                        "CASE WHEN COUNT(DISTINCT batch_number) = 1 AND COUNT(batch_number) = COUNT(*) THEN MAX(batch_number) END AS single_batch, " +
+                        "CASE WHEN COUNT(DISTINCT fish_types) = 1 THEN MAX(fish_types) END AS single_types, " +
+                        "CASE WHEN COUNT(DISTINCT fish_spec) = 1 THEN MAX(fish_spec) END AS single_spec, " +
+                        "CASE WHEN COUNT(DISTINCT curr_fish_num) = 1 THEN MAX(curr_fish_num) END AS single_stock, " +
                         "MAX(CASE WHEN add_type = '-2' THEN inventory_fish_num ELSE NULL END) AS inventory_num " +
                         "FROM zk_pond_fish_detail " +
                         "WHERE tenant_id=? AND deleted = b'0' AND pond_id IS NOT NULL AND create_time IS NOT NULL " +
@@ -415,8 +437,9 @@ public class ListToAnalysisTool {
 
         // pondId -> TreeMap<day, long[]{dead, netDelta}>
         Map<Long, TreeMap<String, long[]>> pondDayDelta = new HashMap<>();
-        Map<Long, Long> pondTotalPushFromDetail = new HashMap<>();
+        Map<Long, TreeMap<String, Long>> stockingByDay = new HashMap<>();
         Map<String, Map<String, Object>> deathMetaByPondDay = new HashMap<>();
+        Map<String, Map<String, Object>> movementByPondDay = new HashMap<>();
         // 权威盘点：pondId_day -> 当日盘点存鱼量（操作前）
         Map<String, Long> inventoryByPondDay = new HashMap<>();
 
@@ -432,7 +455,7 @@ public class ListToAnalysisTool {
             long splitOut = toLongVal(m.get("split_out_num"));
             long inventory = toLongVal(m.get("inventory_num"));
             if (push > 0) {
-                pondTotalPushFromDetail.merge(pid, push, Long::sum);
+                stockingByDay.computeIfAbsent(pid, k -> new TreeMap<>()).merge(day, push, Long::sum);
             }
             if (inventory > 0) {
                 inventoryByPondDay.put(pid + "_" + day, inventory);
@@ -441,6 +464,7 @@ public class ListToAnalysisTool {
                     .computeIfAbsent(day, k -> new long[]{0L, 0L});
             arr[0] += dead;
             arr[1] += (push + adjustUp - dead - sale - adjustDown - splitOut);
+            movementByPondDay.put(pid + "_" + day, m);
             if (dead > 0) {
                 deathMetaByPondDay.put(pid + "_" + day, m);
             }
@@ -453,12 +477,14 @@ public class ListToAnalysisTool {
             long[] arr = pondDayDelta.computeIfAbsent(pid, k -> new TreeMap<>())
                     .computeIfAbsent(day, k -> new long[]{0L, 0L});
             arr[1] += splitIn;
+            // 分池转入后，原池最后一条明细已不能单独证明新存量的归属。
+            if (splitIn > 0) movementByPondDay.remove(pid + "_" + day);
         }
 
         // 6. 查询现有全部 -2.4 死亡记录
         List<Map<String, Object>> existingLogs = jdbc.queryForList(
                 "SELECT id, pond_id, log_day, day_fish_num, accumulate_fish_num, push_fish_num, curr_fish_num, " +
-                        "batch_number, pond_detail_num, fish_types, fish_spec, dept_id " +
+                        "batch_number, pond_system_id, pond_detail_num, fish_types, fish_spec, dept_id " +
                         "FROM zk_fish_operation_log " +
                         "WHERE tenant_id=? AND deleted = b'0' AND log_type = '-2.4' AND pond_id IS NOT NULL AND log_day IS NOT NULL", tenantId
         );
@@ -479,7 +505,7 @@ public class ListToAnalysisTool {
 
             long dayDead = toLongVal(meta.get("dead_num"));
             long cumDead = sumDeadUpTo(pondDayDelta.get(pid), day);
-            long pushNum = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
+            long pushNum = resolvePushNum(pInfo, stockingByDay.get(pid), day);
             long currStock = resolveStockAtEndOfDay(pInfo, pondDayDelta.get(pid), day,
                     inventoryByPondDay.get(pid + "_" + day), dayDead);
             BigDecimal[] rates = calcRates(dayDead, cumDead, currStock);
@@ -551,21 +577,20 @@ public class ListToAnalysisTool {
             TreeMap<String, long[]> tm = pondDayDelta.get(pid);
             long expectedDayDead = (tm != null && tm.containsKey(day)) ? tm.get(day)[0] : 0L;
             long expectedCumDead = sumDeadUpTo(tm, day);
-            long expectedPush = resolvePushNum(pInfo, pondTotalPushFromDetail.get(pid));
+            long expectedPush = resolvePushNum(pInfo, stockingByDay.get(pid), day);
             long expectedCurr = resolveStockAtEndOfDay(pInfo, tm, day,
                     inventoryByPondDay.get(pid + "_" + day), expectedDayDead);
 
             String curBatch = Objects.toString(row.get("batch_number"), null);
-            String expectedBatch = firstNonBlank(
-                    curBatch,
-                    Objects.toString(pInfo.get("batch_number"), null),
-                    Objects.toString(pInfo.get("pf_batch"), null));
+            String curFishTypes = Objects.toString(row.get("fish_types"), null);
+            String curSpec = Objects.toString(row.get("fish_spec"), null);
+            String lastDay = tm == null ? null : tm.floorKey(day);
+            Map<String, Object> movement = lastDay == null ? null : movementByPondDay.get(pid + "_" + lastDay);
+            PondMetadata metadata = resolveMetadata(row, pInfo, movement, expectedCurr);
+            Object curSystemId = row.get("pond_system_id");
+            Object expectedSystemId = curSystemId != null ? curSystemId : pInfo.get("pond_system_id");
             String curDetailNum = Objects.toString(row.get("pond_detail_num"), null);
             String expectedDetailNum = firstNonBlank(curDetailNum, Objects.toString(pInfo.get("pond_detail_num"), null));
-            String curFishTypes = Objects.toString(row.get("fish_types"), null);
-            String expectedFishTypes = firstNonBlank(
-                    curFishTypes,
-                    Objects.toString(pInfo.get("pf_fish_types"), null));
             Object curDeptId = row.get("dept_id");
             Object expectedDeptId = curDeptId != null ? curDeptId : pInfo.get("dept_id");
 
@@ -573,9 +598,11 @@ public class ListToAnalysisTool {
                     || toLongVal(row.get("accumulate_fish_num")) != expectedCumDead
                     || toLongVal(row.get("push_fish_num")) != expectedPush
                     || toLongVal(row.get("curr_fish_num")) != expectedCurr
-                    || !Objects.equals(curBatch, expectedBatch)
+                    || !Objects.equals(curBatch, metadata.batch())
+                    || !Objects.equals(curSystemId, expectedSystemId)
                     || !Objects.equals(curDetailNum, expectedDetailNum)
-                    || !Objects.equals(curFishTypes, expectedFishTypes)
+                    || !Objects.equals(curFishTypes, metadata.types())
+                    || !Objects.equals(curSpec, metadata.spec())
                     || !Objects.equals(curDeptId, expectedDeptId);
 
             if (changed) {
@@ -588,9 +615,11 @@ public class ListToAnalysisTool {
                         rates[0],
                         rates[1],
                         rates[2],
-                        expectedBatch,
+                        metadata.batch(),
+                        expectedSystemId,
                         expectedDetailNum,
-                        expectedFishTypes,
+                        metadata.types(),
+                        metadata.spec(),
                         expectedDeptId,
                         id, tenantId
                 });
@@ -602,12 +631,52 @@ public class ListToAnalysisTool {
                     "UPDATE zk_fish_operation_log " +
                             "SET day_fish_num = ?, accumulate_fish_num = ?, push_fish_num = ?, curr_fish_num = ?, " +
                             "    day_rate = ?, accumulate_rate = ?, survival_rate = ?, " +
-                            "    batch_number = ?, pond_detail_num = ?, fish_types = ?, dept_id = ? " +
-                            "WHERE id = ? AND tenant_id = ?",
+                            "    batch_number = ?, pond_system_id = ?, pond_detail_num = ?, fish_types = ?, fish_spec = ?, dept_id = ? " +
+                            "WHERE id = ? AND tenant_id = ? AND deleted = b'0'",
                     toUpdate
             );
             log.info("【死亡记录对账】自动校准历史不一致死亡记录 {} 条", toUpdate.size());
         }
+    }
+
+    record PondMetadata(String batch, String types, String spec) {}
+
+    private static boolean missingSpec(String spec) {
+        return firstNonBlank(spec) == null || spec.trim().matches("0+(\\.0+)?");
+    }
+
+    // 只在同池截至记录日的最后一次变动能对应日终存量时补缺，绝不按批次跨池取规格。
+    static PondMetadata resolveMetadata(Map<String, Object> row, Map<String, Object> pond,
+                                        Map<String, Object> movement, long stock) {
+        String batch = firstNonBlank(Objects.toString(row.get("batch_number"), null),
+                Objects.toString(pond.get("batch_number"), null), Objects.toString(pond.get("pf_batch"), null));
+        String types = firstNonBlank(Objects.toString(row.get("fish_types"), null),
+                Objects.toString(pond.get("pf_fish_types"), null));
+        String spec = Objects.toString(row.get("fish_spec"), null);
+        // 同日投放、补苗再死亡会产生多个操作后存量，但当日唯一规格仍可直接采用。
+        boolean sameDayDeath = movement != null && toLongVal(movement.get("dead_num")) > 0
+                && Objects.equals(row.get("log_day"), movement.get("d_day"));
+        if (stock > 0 && movement != null && (sameDayDeath || stock == toLongVal(movement.get("single_stock")))) {
+            String detailBatch = firstNonBlank(Objects.toString(movement.get("single_batch"), null));
+            String detailTypes = firstNonBlank(Objects.toString(movement.get("single_types"), null));
+            // 只知文字规格（如“种鱼”）时，允许保留该事实，不能由此推算采购批次或品种。
+            if (batch == null && types == null && detailBatch == null && detailTypes == null) {
+                String detailSpec = firstNonBlank(Objects.toString(movement.get("single_spec"), null));
+                if (missingSpec(spec) && detailSpec != null && !StringUtils.containsAny(detailSpec, "0123456789")) {
+                    spec = detailSpec;
+                }
+            } else if (detailBatch != null && !detailBatch.contains(",") && !detailBatch.contains("，")
+                    && (batch == null || batch.equals(detailBatch))
+                    && (types == null || types.equals(detailTypes))) {
+                batch = detailBatch;
+                types = detailTypes;
+                if (missingSpec(spec)) {
+                    String detailSpec = firstNonBlank(Objects.toString(movement.get("single_spec"), null));
+                    if (detailSpec != null) spec = detailSpec.replace("g/尾", "").trim();
+                }
+            }
+        }
+        return new PondMetadata(batch, types, spec);
     }
 
     private static long toLongVal(Object v) {
@@ -628,10 +697,13 @@ public class ListToAnalysisTool {
         return sum;
     }
 
-    private static long resolvePushNum(Map<String, Object> pInfo, Long detailPushSum) {
+    // 可完整追溯时，历史记录只累计截至该日的投放。旧池缺少投放流水时保留存塘口径。
+    static long resolvePushNum(Map<String, Object> pInfo, TreeMap<String, Long> stocking, String day) {
         long pfPush = toLongVal(pInfo.get("pf_push_num"));
-        long dPush = detailPushSum != null ? detailPushSum : 0L;
-        return pfPush > 0 ? pfPush : dPush;
+        if (stocking == null || stocking.isEmpty()) return Math.max(0L, pfPush);
+        long total = stocking.values().stream().mapToLong(Long::longValue).sum();
+        if (pfPush > 0 && total != pfPush) return pfPush;
+        return stocking.headMap(day, true).values().stream().mapToLong(Long::longValue).sum();
     }
 
     /**

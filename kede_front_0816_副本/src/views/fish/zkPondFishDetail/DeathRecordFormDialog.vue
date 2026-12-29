@@ -8,6 +8,7 @@
           placeholder="请选择存塘编号"
           filterable
           clearable
+          :disabled="editType === 2 || operationLoading"
           :loading="pondLoading"
           :no-data-text="pondLoading ? '数据正在加载中…' : '无数据'"
           @change="updatePondId"
@@ -21,16 +22,18 @@
         </el-select>
       </el-form-item>
       <el-form-item label="批次编号" prop="batchNumber">
-        <el-select
+        <span v-if="pendingSource">来源待核实，按当前鱼池记录死亡量</span>
+        <el-select v-else
           style="width:100%;"
           v-model="form.batchNumber"
-          placeholder="选择存塘后自动带出，也可手动选择"
+          :disabled="editType === 2 || sourceLoading || !form.pondId || pondBatches.length === 1"
+          placeholder="选择存塘后自动带出"
           filterable
           clearable
           @change="onBatchNumberChange"
         >
           <el-option
-            v-for="(item, index) in bachchNumberList"
+            v-for="(item, index) in pondBatches"
             :key="(item.id || item.relationOrderNo) + '_batch_' + index"
             :label="item.info || item.relationOrderNo"
             :value="item.relationOrderNo"
@@ -38,9 +41,11 @@
         </el-select>
       </el-form-item>
       <el-form-item label="鱼苗种类" prop="fishTypes">
-        <el-select
+        <span v-if="pendingSource">品种待核实</span>
+        <el-select v-else
           v-model="form.productNo"
-          placeholder="请输入鱼苗种类"
+          :disabled="editType === 2 || sourceLoading || productBound || !form.batchNumber"
+          placeholder="根据投放批次自动带出"
           filterable
           clearable
           size="small"
@@ -48,7 +53,7 @@
           @change="updateProductId"
         >
           <el-option
-            v-for="dict in productList"
+            v-for="dict in availableProducts"
             :key="`${dict.productNo}_pro_${dict.id}`"
             :label="dict.info"
             :value="dict.productNo"
@@ -56,9 +61,9 @@
         </el-select>
       </el-form-item>
       <el-form-item label="死亡数量(尾)" prop="fishNum">
-        <el-input v-model="form.fishNum" placeholder="请输入死亡尾数" />
+        <el-input v-model="form.fishNum" inputmode="numeric" placeholder="请输入死亡尾数" />
       </el-form-item>
-      <el-form-item label="鱼苗规格(g/尾)" prop="fishSpec">
+      <el-form-item :label="textSpec ? '鱼苗规格' : '鱼苗规格(g/尾)'" prop="fishSpec">
         <el-input v-model="form.fishSpec" placeholder="选择存塘后按最近一次打样自动带出" disabled />
       </el-form-item>
       <el-form-item label="时间" prop="createTime">
@@ -90,20 +95,20 @@
         </el-select>
       </el-form-item>
       <el-form-item label="原数据" prop="originData" v-if="editType == 2">
-        <el-input v-model="form.originData" placeholder="请输入原数据" />
+        <el-input v-model="form.originData" readonly placeholder="请输入原数据" />
       </el-form-item>
       <el-form-item label="差值" prop="differenceData" v-if="editType == 2">
-        <el-input v-model="form.differenceData" placeholder="请输入差值" />
+        <el-input v-model="form.differenceData" readonly placeholder="请输入差值" />
       </el-form-item>
       <el-form-item label="变化比例" prop="changeRatio" v-if="editType == 2">
-        <el-input v-model="form.changeRatio" placeholder="请输入变化比例" />
+        <el-input v-model="form.changeRatio" readonly placeholder="请输入变化比例" />
       </el-form-item>
       <el-form-item label="原因" prop="reason" v-if="editType == 2">
         <el-input v-model="form.reason" placeholder="请输入原因" />
       </el-form-item>
     </el-form>
     <div slot="footer" class="dialog-footer">
-      <el-button type="primary" @click="submitForm" :loading="operationLoading">确 定</el-button>
+      <el-button type="primary" @click="submitForm" :disabled="sourceLoading || pondLoading" :loading="operationLoading">确 定</el-button>
       <el-button @click="cancel">取 消</el-button>
     </div>
   </el-dialog>
@@ -127,6 +132,16 @@ import { listForBatch } from '@/api/erp/purchaseIn'
 import { getProductPage } from '@/api/erp/product'
 import { getZkPondFishPage } from '@/api/fish/zkPondFish'
 import { getZkSpecsLogPage } from '@/api/fish/zkSpecsLog'
+import { splitBatchTokens } from '@/utils/batchTokens'
+
+function validSpec(value) {
+  const spec = String(value == null ? '' : value).trim()
+  return /^(?:0+(?:\.0+)?(?:\s*g(?:\/尾)?)?|null|未知|-)$/i.test(spec) ? '' : spec
+}
+
+function isTextSpec(spec) {
+  return !!validSpec(spec) && !/\d/.test(spec)
+}
 
 export default {
   name: 'DeathRecordFormDialog',
@@ -142,18 +157,31 @@ export default {
       pondList3: [],
       userList1: [],
       productList: [],
-      bachchNumberList: [],
+      purchaseBatches: [],
+      pondBatches: [],
+      stockRows: [],
+      sourceRequest: 0,
+      sourceLoading: false,
+      productBound: false,
+      sampledSpec: null,
       specsByPondId: {},
+      pendingSource: false,
       form: {},
       rules: {
-        fishNum: [{ required: true, message: '死亡数量不能为空', trigger: 'blur' }],
+        fishNum: [{
+          validator: (rule, value, callback) => {
+            const error = this.quantityError(value)
+            callback(error ? new Error(error) : undefined)
+          },
+          trigger: ['change', 'blur']
+        }],
         createTime: [
           { required: true, message: '时间不能为空', trigger: 'change' },
           {
             validator: (rule, value, callback) => {
               if (value == null || value === '') return callback()
               const ts = Number(value)
-              if (!Number.isFinite(ts)) return callback()
+              if (!Number.isFinite(ts)) return callback(new Error('请选择有效时间'))
               const endToday = new Date()
               endToday.setHours(23, 59, 59, 999)
               if (ts > endToday.getTime()) {
@@ -167,8 +195,11 @@ export default {
         ],
         batchNumber: [{
           validator: (rule, value, callback) => {
+            if (this.pendingSource) return callback()
             if (value === null || value === undefined || String(value).trim() === '') {
-              callback(new Error('批次编号不能为空'))
+              callback(new Error('未找到有效投放批次，请核对存塘记录'))
+            } else if (!this.pondBatches.some(item => item.relationOrderNo === value)) {
+              callback(new Error('请选择当前存塘的投放批次'))
             } else {
               callback()
             }
@@ -185,32 +216,23 @@ export default {
           return time.getTime() > end.getTime()
         }
       },
-      optionsReady: false
+      optionsPromise: null
+    }
+  },
+  computed: {
+    textSpec() {
+      return isTextSpec(this.form.fishSpec)
+    },
+    availableProducts() {
+      // 已投完的采购可能不在可用商品列表中，保留原始投放名称。
+      const { productNo, fishName } = this.form
+      if (!productNo || this.productList.some(p => p.productNo === productNo)) return this.productList
+      return [{ productNo, info: fishName || productNo }, ...this.productList]
     }
   },
   watch: {
-    'form.fishNum'(newV) {
-      if (!newV) return
-      if (this.form.pondId) {
-        const base = parseInt(this.form.inventoryFishNum != null ? this.form.inventoryFishNum : this.form.historyFishNum, 10)
-        const newNum = base - parseInt(newV, 10)
-        if (newNum < 0) {
-          this.$modal.msgWarning('存塘鱼数不能小于0！')
-          this.form.fishNum = 0
-        } else {
-          this.form.historyFishNum = base
-          this.form.currFishNum = newNum
-          if (this.editType == 2) {
-            this.form.differenceData = newV - this.form.originData
-            if (this.my_common && typeof this.my_common.computer === 'function') {
-              this.form.changeRatio = this.my_common.computer(this.form.differenceData, this.form.originData, 3, 2)
-            }
-          }
-        }
-      } else {
-        this.$modal.msgWarning('请先选择存塘！')
-        this.form.fishNum = 0
-      }
+    'form.fishNum'() {
+      this.calculateQuantity()
     }
   },
   created() {
@@ -226,18 +248,43 @@ export default {
       if (!item) return ''
       return buildSiteDisplayLabel(item) || item.pondName || item.pondDetailNum || ''
     },
-    ensureOptions(forcePond) {
-      if (this.optionsReady) {
-        return forcePond ? this.getPondList(true).catch(() => {}) : Promise.resolve()
+    quantityError(value) {
+      if (value == null || !String(value).trim()) return '死亡数量不能为空'
+      if (!/^[1-9]\d*$/.test(String(value).trim()) || !Number.isSafeInteger(Number(value))) {
+        return '死亡数量必须是正整数'
       }
-      this.optionsReady = true
-      return Promise.all([
+      const { pondId, inventoryFishNum, historyFishNum, originData } = this.form
+      if (!pondId) return '请先选择存塘'
+      const before = inventoryFishNum != null ? inventoryFishNum : historyFishNum
+      const pond = this.pondList.find(p => String(p.id) === String(pondId))
+      const limits = []
+      if (before != null) limits.push(Number(before))
+      if (pond && pond.fishNum != null) {
+        limits.push(Number(pond.fishNum) + (this.editType === 2 ? Number(originData) : 0))
+      }
+      if (limits.length && Number(value) > Math.min(...limits)) return '死亡数量不能超过可用存鱼量'
+      return ''
+    },
+    calculateQuantity() {
+      const form = this.form
+      const before = form.inventoryFishNum != null ? form.inventoryFishNum : form.historyFishNum
+      const valid = !this.quantityError(form.fishNum)
+      form.currFishNum = valid && before != null ? Number(before) - Number(form.fishNum) : null
+      if (this.editType === 2) {
+        form.differenceData = valid ? Number(form.fishNum) - Number(form.originData) : null
+        form.changeRatio = valid && Number(form.originData) > 0
+          ? (form.differenceData / Number(form.originData)).toFixed(2) : null
+      }
+    },
+    ensureOptions(forcePond) {
+      this.optionsPromise = Promise.all([
         this.getPondList(!!forcePond),
         this.getUserList(),
         this.getBatchNumerList(),
         this.getProductList(),
         this.loadCurrentSpecs()
-      ]).catch(() => {})
+      ])
+      return this.optionsPromise
     },
     /** 对外：打开新增（每次强制拉取最新存塘鱼数，确保修正/投喂后鱼数实时一致） */
     openAdd() {
@@ -245,7 +292,9 @@ export default {
       this.reset()
       this.open = true
       this.title = '添加死亡记录'
+      const form = this.form
       this.ensureOptions(true).then(() => {
+        if (form !== this.form || form.pondId) return
         try {
           const uid = (this.userInfo && this.userInfo.userId) ||
             (this.$store && this.$store.getters && this.$store.getters.userId)
@@ -264,10 +313,13 @@ export default {
       if (!row || row.id == null) return
       this.editType = 2
       this.reset()
-      this.ensureOptions(true)
-      getZkPondFishDetail(row.id).then(response => {
-        this.form = response.data || {}
-        this.form.originData = this.form.fishNum
+      const original = this.form
+      Promise.all([getZkPondFishDetail(row.id), this.ensureOptions(true)]).then(([response]) => {
+        if (this.form !== original || !response.data) return
+        this.form = { ...original, ...response.data, originData: response.data.fishNum }
+        this.pendingSource = this.isPendingStock(this.form)
+        this.pondBatches = this.batchOptions(this.form.batchNumber)
+        this.calculateQuantity()
         this.open = true
         this.title = '修正死亡记录'
         if (!this.form.fid) {
@@ -283,6 +335,13 @@ export default {
       this.reset()
     },
     reset() {
+      ++this.sourceRequest
+      this.sourceLoading = false
+      this.pendingSource = false
+      this.pondBatches = []
+      this.stockRows = []
+      this.productBound = false
+      this.sampledSpec = null
       this.form = {
         id: undefined,
         zkPondFishId: undefined,
@@ -321,54 +380,42 @@ export default {
         if (this.$refs.form && this.$refs.form.clearValidate) this.$refs.form.clearValidate()
       })
     },
-    updateBatchNumerId(currId) {
-      const id = currId == null ? '' : String(currId).trim()
-      const item = (this.bachchNumberList || []).find(obj => String(obj.relationOrderNo) === id)
-      if (!item) return
-      this.form.supplier = item.supplierName
-      this.form.supplierAddress = item.supplierAddress
-      this.form.supplierId = item.supplierId
-      if (item.productNo) {
-        this.form.productNo = item.productNo
-        this.updateProductId(this.form.productNo)
-      }
+    batchOptions(raw) {
+      const keys = splitBatchTokens(raw)
+      if (keys.length > 1) keys.unshift(keys.join(','))
+      return keys.map(no => this.purchaseBatches.find(b => b.relationOrderNo === no) ||
+        { relationOrderNo: no, info: no.includes(',') ? '混批 ' + no : no })
     },
-    onBatchNumberChange(currId) {
-      this.$set(this.form, 'batchNumber', currId == null ? '' : String(currId).trim())
-      this.updateBatchNumerId(this.form.batchNumber)
-      this.$nextTick(() => {
-        if (this.$refs.form) this.$refs.form.clearValidate('batchNumber')
+    onBatchNumberChange(value) {
+      const selected = splitBatchTokens(value)
+      const batch = selected.join(',')
+      this.clearSource()
+      this.productBound = false
+      if (!batch || !this.pondBatches.some(b => b.relationOrderNo === batch)) return
+      this.form.batchNumber = batch
+      const inputs = selected.map(no => {
+        const stock = this.stockRows.find(d => d.batchNumber === no) || {}
+        const purchase = this.purchaseBatches.find(b => b.relationOrderNo === no) || {}
+        const productNo = stock.productNo && stock.productNo !== '0' ? stock.productNo : purchase.productNo
+        return { stock, purchase, productNo }
       })
-    },
-    normalizeBatch(val) {
-      return String(val == null ? '' : val).replace(/BZ/g, '').replace(/CGRK/g, '').trim()
-    },
-    pickFirstBatch(raw) {
-      return String(raw || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)[0] || ''
-    },
-    matchBatchOption(raw) {
-      const first = this.pickFirstBatch(raw)
-      if (!first) return ''
-      const n = this.normalizeBatch(first)
-      const hit = (this.bachchNumberList || []).find(b =>
-        this.normalizeBatch(b.relationOrderNo) === n || String(b.relationOrderNo) === String(first)
-      )
-      return hit ? hit.relationOrderNo : first
-    },
-    ensureBatchOption(batchNo) {
-      const no = String(batchNo || '').trim()
-      if (!no) return
-      const exists = (this.bachchNumberList || []).some(b => String(b.relationOrderNo) === no)
-      if (!exists) {
-        this.bachchNumberList = [{ id: 'tmp_' + no, relationOrderNo: no, info: no }].concat(this.bachchNumberList || [])
+      // 多批同一商品的鱼池可按池登记。商品不同时不擅自取第一批。
+      const { stock, purchase, productNo } = inputs[0]
+      if (inputs.every(input => input.productNo === productNo)) {
+        const product = this.productList.find(p => p.productNo === productNo) || {}
+        this.form.productNo = productNo
+        this.productBound = !!productNo
+        this.form.fishName = product.productName || product.name || purchase.productName || stock.fishName
+        this.form.fishTypes = stock.fishTypes || product.fishTypes || purchase.fishTypes
+        if (inputs.length === 1 || inputs.every(i => i.stock.supplierId === stock.supplierId && i.purchase.supplierId === purchase.supplierId)) {
+          this.form.supplier = stock.supplier || purchase.supplierName
+          this.form.supplierAddress = stock.supplierAddress || purchase.supplierAddress
+          this.form.supplierId = stock.supplierId || purchase.supplierId
+        }
+        const spec = validSpec(stock.fishSpec) || validSpec(purchase.productSpec) ||
+          validSpec(purchase.standard) || validSpec(product.standard)
+        this.form.fishSpec = isTextSpec(spec) ? spec : (this.sampledSpec || spec)
       }
-    },
-    setFormBatchNumber(batchNo) {
-      const no = String(batchNo || '').trim()
-      if (!no) return
-      this.ensureBatchOption(no)
-      this.$set(this.form, 'batchNumber', no)
-      this.updateBatchNumerId(no)
       this.$nextTick(() => {
         if (this.$refs.form) this.$refs.form.clearValidate('batchNumber')
       })
@@ -388,21 +435,19 @@ export default {
         let list = response.data || []
         if (!Array.isArray(list)) list = []
         list.forEach(item => {
-          item.info = `${item.relationOrderNo}(${item.productName}-${item.productBrand}-${item.supplierName})`
+          item.info = [item.relationOrderNo, item.productName, item.supplierName].filter(Boolean).join(' · ')
         })
-        this.bachchNumberList = list
+        this.purchaseBatches = list
       }).catch(() => {
-        this.bachchNumberList = []
+        this.purchaseBatches = []
       })
     },
     updateProductId(currId) {
-      if (currId == null || currId === '') return
-      const item = (this.productList || []).find(obj => obj.productNo == currId)
-      if (!item) return
-      this.form.fishName = item.productName
-      this.form.fishTypes = item.fishTypes
-      this.form.productNo = item.productNo
-      if (!this.form.fishSpec) this.form.fishSpec = item.standard
+      const item = this.productList.find(obj => obj.productNo === currId)
+      this.form.fishName = item ? item.productName || item.name : null
+      this.form.fishTypes = item ? item.fishTypes : null
+      const spec = item && validSpec(item.standard)
+      this.form.fishSpec = isTextSpec(spec) ? spec : (this.sampledSpec || spec || '')
     },
     getProductList() {
       this.productList = []
@@ -410,7 +455,7 @@ export default {
         const list = (response.data && response.data.list) || []
         this.productList.push(...list)
         this.productList.forEach(obj => {
-          obj.info = `${obj.productName}-${obj.productBrand}`
+          obj.info = [obj.productName || obj.name, obj.productBrand].filter(Boolean).join(' · ')
         })
       }).catch(() => {})
     },
@@ -441,58 +486,67 @@ export default {
         const list = ((res.data && res.data.list) || []).slice()
           .sort((a, b) => Number(b.createTime || 0) - Number(a.createTime || 0))
         list.forEach(item => {
-          const spec = (item.acturalSpecs != null && item.acturalSpecs !== '') ? item.acturalSpecs : item.predictSpecs
-          if (spec == null || spec === '') return
+          const spec = Number(item.acturalSpecs) > 0 ? item.acturalSpecs : item.predictSpecs
+          if (!(Number(spec) > 0)) return
           if (item.pondId != null && byPondId[String(item.pondId)] == null) byPondId[String(item.pondId)] = spec
         })
         this.specsByPondId = byPondId
       }).catch(() => {})
     },
-    updateLastFishSpec(pondId) {
-      const fromLog = pondId != null ? this.specsByPondId[String(pondId)] : ''
-      if (fromLog != null && fromLog !== '') this.form.fishSpec = fromLog
-      getLastProofing(pondId).then(response => {
-        if (response.data && response.data.avgSpecs) this.form.fishSpec = response.data.avgSpecs
-      }).catch(() => {})
+    isPendingStock(row) {
+      return !!row && !row.batchNumber && !row.fishTypes && String(row.remark || '').includes('来源待核实')
     },
-    async fillBatchFromPond(item) {
-      if (!item) return
-      let batchRaw = item.batchNumber
-      if (batchRaw) {
-        const matched = this.matchBatchOption(batchRaw)
-        if (matched) this.setFormBatchNumber(matched)
-        getZkPondFishPage({ pageNo: 1, pageSize: 5, pondId: item.id }).then(fishRes => {
-          const fishList = (fishRes.data && fishRes.data.list) || []
-          if (fishList.length && fishList[0].id != null) this.form.zkPondFishId = fishList[0].id
-          if (fishList.length && fishList[0].batchNumber) {
-            const m2 = this.matchBatchOption(fishList[0].batchNumber)
-            if (m2) this.setFormBatchNumber(m2)
-          }
-        }).catch(() => {})
-        return
-      }
+    async fillBatchFromPond(item, requestId) {
+      const form = this.form
+      this.sourceLoading = true
       try {
-        const fishRes = await getZkPondFishPage({ pageNo: 1, pageSize: 20, pondId: item.id })
-        const fishList = (fishRes.data && fishRes.data.list) || []
-        if (fishList.length && fishList[0].batchNumber) batchRaw = fishList[0].batchNumber
-        if (fishList.length && fishList[0].id != null) this.form.zkPondFishId = fishList[0].id
-      } catch (e) { /* ignore */ }
-      if (!batchRaw) {
-        try {
-          const stockRes = await getZkPondFishDetailPage({ pageNo: 1, pageSize: 20, pondId: item.id, addType: '1' })
-          const stocks = ((stockRes.data && stockRes.data.list) || []).slice()
-            .sort((a, b) => Number(b.createTime || 0) - Number(a.createTime || 0))
-          if (stocks.length && stocks[0].batchNumber) batchRaw = stocks[0].batchNumber
-          if (stocks.length && stocks[0].productNo && !this.form.productNo) {
-            this.form.productNo = stocks[0].productNo
-            this.updateProductId(this.form.productNo)
-          }
-        } catch (e) { /* ignore */ }
+        // 即使主档有批号也读取同池投放，避免已用完的采购在下拉中消失或文字规格被 0 覆盖。
+        const [fishResult, stockResult, sample] = await Promise.all([
+          getZkPondFishPage({ pageNo: 1, pageSize: 20, pondId: item.id }).catch(() => null),
+          getZkPondFishDetailPage({ pageNo: 1, pageSize: 100, pondId: item.id, addType: '1' }).catch(() => null),
+          getLastProofing(item.id).catch(() => null),
+          this.optionsPromise
+        ])
+        if (requestId !== this.sourceRequest || this.form !== form) return
+        const samePond = row => String(row.pondId) === String(item.id)
+        const fish = (((fishResult || {}).data || {}).list || []).find(samePond)
+        this.stockRows = (((stockResult || {}).data || {}).list || []).filter(samePond)
+        const stock = this.stockRows[0]
+        form.zkPondFishId = fish ? fish.id : (stock && stock.zkPondFishId)
+        const batch = item.batchNumber || (fish && fish.batchNumber) || (stock && stock.batchNumber)
+        if (!batch && this.isPendingStock(stock)) {
+          this.pendingSource = true
+          form.fishSpec = stock.fishSpec
+          form.fishName = stock.fishName
+          this.$nextTick(() => this.$refs.form && this.$refs.form.clearValidate('batchNumber'))
+          return
+        }
+        const measured = sample && sample.data && sample.data.avgSpecs
+        this.sampledSpec = Number(measured) > 0 ? measured : this.specsByPondId[String(item.id)]
+        this.pondBatches = this.batchOptions(batch)
+        if (this.pondBatches.length) this.onBatchNumberChange(this.pondBatches[0].relationOrderNo)
+      } finally {
+        if (requestId === this.sourceRequest) this.sourceLoading = false
       }
-      const matched = this.matchBatchOption(batchRaw)
-      if (matched) this.setFormBatchNumber(matched)
+    },
+    clearSource() {
+      for (const key of ['batchNumber', 'productNo', 'fishTypes', 'fishName', 'fishSpec',
+        'supplier', 'supplierAddress', 'supplierId']) this.$set(this.form, key, null)
     },
     updatePondId(currId) {
+      const requestId = ++this.sourceRequest
+      this.clearSource()
+      this.pendingSource = false
+      this.sourceLoading = false
+      this.productBound = false
+      this.pondBatches = []
+      this.stockRows = []
+      this.sampledSpec = null
+      this.form.zkPondFishId = null
+      this.form.fishNum = undefined
+      this.form.historyFishNum = null
+      this.form.inventoryFishNum = null
+      this.$nextTick(() => this.$refs.form && this.$refs.form.clearValidate(['fishNum', 'batchNumber']))
       const pools = (this.pondList3 && this.pondList3.length) ? this.pondList3 : this.pondList
       const item = (pools || []).find(obj => obj.id == currId)
       if (!item) return
@@ -508,8 +562,8 @@ export default {
       this.form.userId = item.userId
       this.form.pondDetailNum = item.pondDetailNum
       this.form.pondSystemName = item.pondSystemName
-      this.updateLastFishSpec(item.id)
-      this.fillBatchFromPond(item)
+      this.form.deptId = item.deptId
+      return this.fillBatchFromPond(item, requestId)
     },
     getPondList(force) {
       if (!force && this.pondList3 && this.pondList3.length) {
@@ -532,59 +586,31 @@ export default {
       })
     },
     submitForm() {
-      const runValidateAndSave = () => {
-        if (this.form.batchNumber != null && String(this.form.batchNumber).trim() !== '') {
-          this.$set(this.form, 'batchNumber', String(this.form.batchNumber).trim())
-        }
-        this.$refs.form.validate(valid => {
-          if (!valid) return
-          if (!this.form.batchNumber || String(this.form.batchNumber).trim() === '') {
-            this.$modal.msgWarning('批次编号不能为空，请选择存塘或手动选择批次')
-            return
-          }
-          if (this.editType == 2 && !this.form.reason && this.form.differenceData) {
-            this.$modal.msgWarning('修正原因不能为空')
-            return
-          }
-          if (this.operationLoading) {
-            this.$modal.msgWarning('不能重复请求！')
-            return
-          }
-          this.operationLoading = true
-          const done = () => {
-            setTimeout(() => { this.operationLoading = false }, 1000)
-          }
-          if (this.form.id != null) {
-            updateZkPondFishDetail(this.form).then(() => {
-              this.$modal.msgSuccess('修正成功')
-              this.open = false
-              notifyProductionRecordChanged({ type: 'death', pondId: this.form.pondId, source: 'dead-dialog' })
-              this.$emit('success', { mode: 'update', form: this.form })
-              done()
-            }).catch(() => { this.operationLoading = false })
-            return
-          }
-          createZkPondFishDetail(this.form).then(() => {
-            this.$modal.msgSuccess('新增成功')
-            this.open = false
-            notifyProductionRecordChanged({ type: 'death', pondId: this.form.pondId, source: 'dead-dialog' })
-            this.$emit('success', { mode: 'create', form: this.form })
-            done()
-          }).catch(e => {
-            this.operationLoading = false
-            this.$modal.msgError((e && e.message) || '新增失败，请检查必填项与权限')
-          })
-        })
-      }
-      if (this.form.pondId && (!this.form.batchNumber || String(this.form.batchNumber).trim() === '')) {
-        const pools = (this.pondList3 && this.pondList3.length) ? this.pondList3 : this.pondList
-        const item = (pools || []).find(p => p.id == this.form.pondId)
-        if (item) {
-          this.fillBatchFromPond(item).then(() => runValidateAndSave())
+      if (this.operationLoading || this.sourceLoading || this.pondLoading) return
+      this.calculateQuantity()
+      const form = this.form
+      this.$refs.form.validate(async valid => {
+        if (!valid || form !== this.form || this.operationLoading) return
+        const editing = form.id != null
+        if (editing && form.differenceData && !String(form.reason || '').trim()) {
+          this.$modal.msgWarning('修正原因不能为空')
           return
         }
-      }
-      runValidateAndSave()
+        this.operationLoading = true
+        try {
+          const payload = { ...form, fishNum: Number(form.fishNum) }
+          if (editing) await updateZkPondFishDetail(payload)
+          else await createZkPondFishDetail(payload)
+          this.$modal.msgSuccess(editing ? '修正成功' : '新增成功')
+          if (this.form === form) this.open = false
+          notifyProductionRecordChanged({ type: 'death', pondId: payload.pondId, source: 'dead-dialog' })
+          this.$emit('success', { mode: editing ? 'update' : 'create', form: payload })
+        } catch (e) {
+          this.$modal.msgError((e && e.message) || '保存失败，请检查必填项与权限')
+        } finally {
+          this.operationLoading = false
+        }
+      })
     }
   }
 }

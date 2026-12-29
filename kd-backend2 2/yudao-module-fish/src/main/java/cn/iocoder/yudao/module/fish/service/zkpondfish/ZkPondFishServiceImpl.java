@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.fish.service.zkpondfish;
 
+import cn.iocoder.yudao.framework.common.exception.CommonException;
 import cn.iocoder.yudao.framework.common.util.collection.CollectionUtils;
 import cn.iocoder.yudao.framework.common.util.easy.EasyListUtil;
 import cn.iocoder.yudao.module.fish.controller.admin.zkpondfishdetail.to.DetailJson;
@@ -99,7 +100,7 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
     @Override
     public ZkPondFishDO getByPondId(Long pondId) {
         QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("pond_id", pondId).last("limit 1");
+        queryWrapper.eq("pond_id", pondId).eq("deleted", 0).last("limit 1");
         ZkPondFishDO zkPondFishDO = zkPondFishMapper.selectOne(queryWrapper);
         return zkPondFishDO;
     }
@@ -124,21 +125,21 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
     @Override
     public List<ZkPondFishDO> getListByPondIds(Set<Long> pondIds) {
         QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.in("pond_id", pondIds);
+        queryWrapper.in("pond_id", pondIds).eq("deleted", 0);
         return zkPondFishMapper.selectList(queryWrapper);
     }
 
     @Override
     public ZkPondFishDO getByBatchNumber(String batchNumber) {
         QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("batch_number", batchNumber).isNull("pond_id").last("limit 1");
+        queryWrapper.eq("batch_number", batchNumber).eq("deleted", 0).isNull("pond_id").orderByAsc("id").last("limit 1");
         ZkPondFishDO zkPondFishDO = zkPondFishMapper.selectOne(queryWrapper);
         return zkPondFishDO;
     }
 
     @Override
     public List<ZkPondFishDO> getList() {
-        QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<>();
+        QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<ZkPondFishDO>().eq("deleted", 0);
         List<ZkPondFishDO> zkPondFishDOS = zkPondFishMapper.selectList(queryWrapper);
         enhancer_fishInfo(zkPondFishDOS);
         return zkPondFishDOS;
@@ -182,37 +183,41 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
     }
 
     @Override
-    public void updateDead(ZkPondFishDetailDO zkPondFishDetailDO, Long differenceData) {
-        // differenceData = 原死亡数 - 新死亡数；死亡增量 deadDelta = -differenceData
-        // 若死亡数增加（deadDelta > 0），存塘活鱼减少 deadDelta，累计死亡数增加 deadDelta
-        ZkPondFishDO pondFishDO = getByPondId(zkPondFishDetailDO.getPondId());
-        if (pondFishDO == null) return;
-        long diff = differenceData == null ? 0L : differenceData;
-        long deadDelta = -diff;
-        long currentFish = pondFishDO.getFishNum() == null ? 0L : pondFishDO.getFishNum();
-        long newFishNum = Math.max(0L, currentFish - deadDelta);
-        long currentDead = pondFishDO.getDeadFishNum() == null ? 0L : pondFishDO.getDeadFishNum();
-        pondFishDO.setDeadFishNum(Math.max(0L, currentDead + deadDelta));
-        pondFishDO.setFishNum(newFishNum);
-        adjustDetailJsonDelta(pondFishDO, zkPondFishDetailDO, -deadDelta);
-        zkPondFishMapper.updateById(pondFishDO);
-        // 3. 同步数据到 zk_pond
-        ZkPondDO pondUpdate = new ZkPondDO(zkPondFishDetailDO.getPondId(), newFishNum, zkPondFishDetailDO.getBatchNumber());
-        if (pondFishDO.getCurrFishSpec() != null) {
-            pondUpdate.build_fishSpec(pondFishDO.getCurrFishSpec());
+    public void updateDead(ZkPondFishDetailDO detail, Long differenceData) {
+        // 存量变化 = 旧死亡量 - 新死亡量。新增视旧值为 0，删除视新值为 0。
+        long liveDelta = differenceData == null ? 0L : differenceData;
+        if (liveDelta == 0) return;
+        ZkPondFishDO pond = zkPondFishMapper.selectOne(new QueryWrapper<ZkPondFishDO>()
+                .eq("pond_id", detail.getPondId()).eq("deleted", 0).last("LIMIT 1 FOR UPDATE"));
+        if (pond == null) throw new CommonException(400, "没有有效的存塘记录");
+        applyDeathDelta(pond, liveDelta);
+        adjustDetailJsonDelta(pond, detail, liveDelta);
+        zkPondFishMapper.updateById(pond);
+
+        // 死亡不改变池内批次、品种和打样规格。直接更新数量，防止将混批字符串再次拼入池主档。
+        ZkPondDO update = new ZkPondDO(detail.getPondId(), pond.getFishNum());
+        if (pond.getCurrFishSpec() != null) update.build_fishSpec(pond.getCurrFishSpec());
+        zkPondService.updateById(update);
+
+        String batch = detail.getBatchNumber();
+        if (StringUtils.isBlank(batch) || StringUtils.containsAny(batch, ',', '，')) return;
+        // 老数据可能没有批次级汇总，或有多条分散的小计。不得新建负库存，也不选任意一条扣减。
+        var summaries = zkPondFishMapper.selectList(new QueryWrapper<ZkPondFishDO>()
+                .eq("batch_number", batch).eq("deleted", 0).isNull("pond_id")
+                .eq(pond.getDeptId() != null, "dept_id", pond.getDeptId()).last("LIMIT 2 FOR UPDATE"));
+        if (summaries.size() == 1) {
+            ZkPondFishDO summary = summaries.get(0);
+            applyDeathDelta(summary, liveDelta);
+            zkPondFishMapper.updateById(summary);
         }
-        zkPondService.customUpdateById(pondUpdate);
-        // 4. 同步批次死亡信息
-        if (StringUtils.isNotEmpty(zkPondFishDetailDO.getBatchNumber())) {
-            ZkPondFishDO batchFishDO = getByBatchNumber(zkPondFishDetailDO.getBatchNumber());
-            if (batchFishDO != null) {
-                long batchLive = batchFishDO.getFishNum() == null ? 0L : batchFishDO.getFishNum();
-                long batchDead = batchFishDO.getDeadFishNum() == null ? 0L : batchFishDO.getDeadFishNum();
-                batchFishDO.setFishNum(Math.max(0L, batchLive - deadDelta));
-                batchFishDO.setDeadFishNum(Math.max(0L, batchDead + deadDelta));
-                zkPondFishMapper.updateById(batchFishDO);
-            }
-        }
+    }
+
+    static void applyDeathDelta(ZkPondFishDO fish, long liveDelta) {
+        long live = Math.addExact(Objects.requireNonNullElse(fish.getFishNum(), 0L), liveDelta);
+        long dead = Math.subtractExact(Objects.requireNonNullElse(fish.getDeadFishNum(), 0L), liveDelta);
+        if (live < 0 || dead < 0) throw new CommonException(400, "死亡数量超出可用存量或已登记死亡量");
+        fish.setFishNum(live);
+        fish.setDeadFishNum(dead);
     }
 
     private void adjustDetailJsonDelta(ZkPondFishDO pondFishDO, ZkPondFishDetailDO detailDO, long liveFishDelta) {
@@ -294,7 +299,7 @@ public class ZkPondFishServiceImpl implements ZkPondFishService {
     public List<ZkPondFishDO> selectByPondIdSet(Set<Long> pondIdSet) {
         if(CollectionUtils.isAnyEmpty(pondIdSet)) return new ArrayList<>();
         QueryWrapper<ZkPondFishDO> queryWrapper = new QueryWrapper<>();
-        queryWrapper.in("pond_id", pondIdSet);
+        queryWrapper.in("pond_id", pondIdSet).eq("deleted", 0);
         return zkPondFishMapper.selectList(queryWrapper);
     }
 

@@ -22,6 +22,9 @@ public class ZkPondFishDetailExportReqVO {
     private Long workshopId;
     private String workshopName;
 
+    @Schema(description = "所属养殖系统 ID")
+    private Long pondSystemId;
+
     @Schema(description = "存塘名称", example = "李四")
     private String pondName;
     private String pondNum; // 存塘系统编号
